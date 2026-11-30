@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 
 from django.test import TestCase
 from rest_framework.test import APIClient
@@ -110,6 +110,20 @@ class FinanceAPITests(TestCase):
         r = self.client.get('/api/finance/payments/')
         self.assertEqual(len(r.data), 1)
         self.assertEqual(len(r.data[0]['installments']), 3)
+
+    def test_payment_completes_when_all_installments_paid(self):
+        self.test_admin_approval_creates_payment_and_installments()
+        ids = list(Payment.objects.get().installments.values_list('id', flat=True))
+        for i in ids:
+            self.client.patch(f'/api/finance/admin/installments/{i}/', {'status': 'paid'}, format='json')
+            expected = 'completed' if i == ids[-1] else 'active'
+            self.assertEqual(Payment.objects.get().status, expected)
+
+    def test_past_unpaid_installment_shows_overdue(self):
+        self.test_admin_approval_creates_payment_and_installments()
+        Payment.objects.get().installments.update(due_date=date.today() - timedelta(days=1))
+        r = self.client.get('/api/finance/admin/installments/')
+        self.assertEqual({i['status'] for i in r.data}, {'overdue'})
 
     def test_farmer_sees_available_credit(self):
         InvestmentCredit.objects.create(user=self.farmer, principal_amount=1, duration_months=1,

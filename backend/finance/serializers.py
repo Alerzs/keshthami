@@ -1,3 +1,4 @@
+from django.utils import timezone
 from rest_framework import serializers
 
 from .models import Document, Installment, Payment
@@ -29,6 +30,12 @@ class InstallmentSerializer(serializers.ModelSerializer):
         model = Installment
         fields = ['id', 'payment', 'amount', 'due_date', 'status']
         read_only_fields = ['payment', 'amount', 'due_date']
+
+    def to_representation(self, obj):
+        data = super().to_representation(obj)
+        if obj.status == 'unpaid' and obj.due_date < timezone.localdate():
+            data['status'] = 'overdue'  # computed on read, not stored
+        return data
 
 
 class PaymentSerializer(serializers.ModelSerializer):

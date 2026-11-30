@@ -3,6 +3,8 @@ from functools import lru_cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.shortcuts import get_object_or_404
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema
 from rest_framework import generics
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
@@ -11,8 +13,8 @@ from rest_framework.views import APIView
 from auth_user.permissions import IsAdmin, IsVerified
 
 from .models import (
-    BankRankCredit, CooperativeCultivationCredit, CreditStatus, Installment,
-    InvestmentCredit, Payment, ProductCredit, available_credit,
+    BankRankCredit, CooperativeCultivationCredit, CreditStatus, Installment, InstallmentStatus,
+    InvestmentCredit, Payment, PaymentStatus, ProductCredit, available_credit,
 )
 from .serializers import DocumentSerializer, InstallmentSerializer, PaymentSerializer, plan_serializer
 
@@ -26,6 +28,8 @@ PLANS = {
 FIELD_STEPS = {'pending': ['inspected', 'rejected'], 'inspected': ['approved', 'rejected']}
 STEPS = {'investment': {'pending': ['approved']}, 'bank': {'pending': ['approved']},
          'cooperative': FIELD_STEPS, 'product': FIELD_STEPS}
+# swagger: plan views take/return free JSON (fields depend on plan type)
+ANY_JSON = extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
 BANK_EXTRA = {'documents': DocumentSerializer(many=True, read_only=True)}
 
 
@@ -52,6 +56,7 @@ def plans_of(request, queryset_filter, admin=False):
 
 # ---------- verified user ----------
 
+@ANY_JSON
 class MyPlansView(APIView):
     permission_classes = [IsVerified]
 
@@ -59,6 +64,7 @@ class MyPlansView(APIView):
         return Response(plans_of(request, {'user': request.user}))
 
 
+@ANY_JSON
 class PlanCreateView(APIView):
     permission_classes = [IsVerified]
 
@@ -79,6 +85,7 @@ class DocumentCreateView(generics.CreateAPIView):
         serializer.save(bank_rank_credit=plan)
 
 
+@ANY_JSON
 class MyCreditView(APIView):
     """remaining credit"""
     permission_classes = [IsVerified]
@@ -98,6 +105,7 @@ class MyPaymentsView(generics.ListAPIView):
 
 # ---------- admin ----------
 
+@ANY_JSON
 class AdminPlansView(APIView):
     """all plans"""
     permission_classes = [IsAdmin]
@@ -107,6 +115,7 @@ class AdminPlansView(APIView):
         return Response(plans_of(request, {'user_id': user} if user else {}, admin=True))
 
 
+@ANY_JSON
 class AdminPlanUpdateView(APIView):
     permission_classes = [IsAdmin]
 
@@ -156,3 +165,8 @@ class AdminInstallmentUpdateView(generics.UpdateAPIView):
     serializer_class = InstallmentSerializer
     queryset = Installment.objects.all()
     http_method_names = ['patch']
+
+    def perform_update(self, serializer):
+        payment = serializer.save().payment
+        all_paid = not payment.installments.exclude(status=InstallmentStatus.PAID).exists()
+        Payment.objects.filter(pk=payment.pk).update(status=PaymentStatus.COMPLETED if all_paid else PaymentStatus.ACTIVE)
