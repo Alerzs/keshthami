@@ -1,11 +1,8 @@
 from functools import lru_cache
 
-from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import transaction
 from django.shortcuts import get_object_or_404
-from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import extend_schema
-from rest_framework import generics
+from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema, inline_serializer
+from rest_framework import generics, serializers
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -28,8 +25,6 @@ PLANS = {
 FIELD_STEPS = {'pending': ['inspected', 'rejected'], 'inspected': ['approved', 'rejected']}
 STEPS = {'investment': {'pending': ['approved']}, 'bank': {'pending': ['approved']},
          'cooperative': FIELD_STEPS, 'product': FIELD_STEPS}
-# swagger: plan views take/return free JSON (fields depend on plan type)
-ANY_JSON = extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
 BANK_EXTRA = {'documents': DocumentSerializer(many=True, read_only=True)}
 
 
@@ -54,20 +49,31 @@ def plans_of(request, queryset_filter, admin=False):
     return data
 
 
+# Swagger schemas: a plan body is one of the 4 plan serializers
+def any_plan(name, admin=False):
+    return PolymorphicProxySerializer(
+        component_name=name, serializers=[get_plan(kind, admin)[1] for kind in PLANS], resource_type_field_name=None,
+    )
+
+
+def plans_by_kind(name, admin=False):
+    return inline_serializer(name, fields={kind: get_plan(kind, admin)[1](many=True) for kind in PLANS})
+
+
 # ---------- verified user ----------
 
-@ANY_JSON
 class MyPlansView(APIView):
     permission_classes = [IsVerified]
 
+    @extend_schema(responses={200: plans_by_kind('MyPlans')})
     def get(self, request):
         return Response(plans_of(request, {'user': request.user}))
 
 
-@ANY_JSON
 class PlanCreateView(APIView):
     permission_classes = [IsVerified]
 
+    @extend_schema(request=any_plan('Plan'), responses={201: any_plan('Plan')})
     def post(self, request, kind):
         _, serializer_class = get_plan(kind)
         serializer = serializer_class(data=request.data, context={'request': request})
@@ -85,11 +91,12 @@ class DocumentCreateView(generics.CreateAPIView):
         serializer.save(bank_rank_credit=plan)
 
 
-@ANY_JSON
 class MyCreditView(APIView):
     """remaining credit"""
     permission_classes = [IsVerified]
 
+    @extend_schema(responses={200: inline_serializer('AvailableCredit', fields={
+        'available_credit': serializers.DecimalField(max_digits=14, decimal_places=0)})})
     def get(self, request):
         return Response({'available_credit': available_credit(request.user)})
 
@@ -105,20 +112,20 @@ class MyPaymentsView(generics.ListAPIView):
 
 # ---------- admin ----------
 
-@ANY_JSON
 class AdminPlansView(APIView):
     """all plans"""
     permission_classes = [IsAdmin]
 
+    @extend_schema(responses={200: plans_by_kind('AdminPlans', admin=True)})
     def get(self, request):
         user = request.query_params.get('user')
         return Response(plans_of(request, {'user_id': user} if user else {}, admin=True))
 
 
-@ANY_JSON
 class AdminPlanUpdateView(APIView):
     permission_classes = [IsAdmin]
 
+    @extend_schema(request=any_plan('AdminPlan', admin=True), responses={200: any_plan('AdminPlan', admin=True)})
     def patch(self, request, kind, pk):
         model, serializer_class = get_plan(kind, admin=True)
         plan = get_object_or_404(model, pk=pk)
@@ -128,14 +135,9 @@ class AdminPlanUpdateView(APIView):
         old, new = plan.status, data.get('status', plan.status)
         if new != old and new not in STEPS[kind].get(old, []):
             raise ValidationError(f'Status cannot change from {old} to {new}.')
-        payment = {'start_date': data.pop('start_date', None), 'installment_count': data.pop('installment_count', None)}
-        with transaction.atomic():
-            plan = serializer.save()
-            if new != old and new == CreditStatus.APPROVED:
-                try:
-                    Payment.objects.create(user=plan.user, total_credit_amount=plan.credit_amount, **payment)
-                except DjangoValidationError as exc:
-                    raise ValidationError(exc.message_dict)
+        if new == CreditStatus.APPROVED and not data.get('credit_amount', plan.credit_amount):
+            raise ValidationError('To approve, send credit_amount.')
+        serializer.save()
         return Response(serializer.data)
 
 

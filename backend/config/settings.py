@@ -26,6 +26,7 @@ ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['localhost', '127.0.0.1'])
 INSTALLED_APPS = [
     'auth_user',
     'finance',
+    'shop',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -35,6 +36,7 @@ INSTALLED_APPS = [
     'corsheaders',
     'rest_framework',
     'drf_spectacular',
+    'drf_spectacular_sidecar',
 ]
 
 MIDDLEWARE = [
@@ -127,6 +129,18 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
     ],
+}
+
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'Keshthami API',
+    'SERVE_INCLUDE_SCHEMA': False,
+    'SWAGGER_UI_DIST': 'SIDECAR',
+    'SWAGGER_UI_FAVICON_HREF': 'SIDECAR',
+    'ENUM_NAME_OVERRIDES': {  # finance has three different "status" choice sets
+        'CreditStatusEnum': 'finance.models.CreditStatus',
+        'PaymentStatusEnum': 'finance.models.PaymentStatus',
+        'InstallmentStatusEnum': 'finance.models.InstallmentStatus',
+    },
 }
 
 SIMPLE_JWT = {

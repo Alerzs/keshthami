@@ -12,10 +12,7 @@ class DocumentSerializer(serializers.ModelSerializer):
 
 def plan_serializer(model, user_fields, admin_fields, admin=False, extra=None):
     """Serializer for one plan type. Users can't edit status, credit or admin fields."""
-    extra = dict(extra or {})
-    if admin:  # needed the first time a plan is approved, to create the payment
-        extra['start_date'] = serializers.DateField(write_only=True, required=False)
-        extra['installment_count'] = serializers.IntegerField(write_only=True, required=False, min_value=1)
+    extra = extra or {}
     meta = type('Meta', (), {
         'model': model,
         'fields': ['id', 'user', 'status', 'credit_amount', *user_fields, *admin_fields, *extra],

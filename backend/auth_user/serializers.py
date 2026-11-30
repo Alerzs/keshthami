@@ -43,7 +43,7 @@ class UserSerializer(serializers.ModelSerializer):
             'has_password',
         ]
 
-    def get_has_password(self, user):
+    def get_has_password(self, user) -> bool:
         return user.has_usable_password()
 
     def validate_national_code(self, value):
@@ -55,6 +55,12 @@ class UserSerializer(serializers.ModelSerializer):
         except DjangoValidationError as exc:
             raise serializers.ValidationError(exc.messages)
         return value
+
+
+class TokenPairResponseSerializer(serializers.Serializer):
+    access = serializers.CharField()
+    refresh = serializers.CharField()
+    user = UserSerializer()
 
 
 class SendOTPSerializer(serializers.Serializer):

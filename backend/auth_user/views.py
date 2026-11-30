@@ -1,5 +1,6 @@
 from django.contrib.auth import get_user_model
-from rest_framework import status
+from drf_spectacular.utils import extend_schema, extend_schema_view, inline_serializer
+from rest_framework import serializers, status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -13,6 +14,7 @@ from .serializers import (
     PasswordLoginSerializer,
     SendOTPSerializer,
     SetPasswordSerializer,
+    TokenPairResponseSerializer,
     UserSerializer,
 )
 from .sms import SMSError, send_otp
@@ -32,6 +34,10 @@ def token_pair(user):
 class SendOTPView(APIView):
     permission_classes = [AllowAny]
 
+    @extend_schema(
+        request=SendOTPSerializer,
+        responses={200: inline_serializer('OTPDeliveryResponse', fields={'detail': serializers.CharField()})},
+    )
     def post(self, request):
         serializer = SendOTPSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -72,6 +78,7 @@ class SendOTPView(APIView):
 class OTPLoginView(APIView):
     permission_classes = [AllowAny]
 
+    @extend_schema(request=OTPLoginSerializer, responses={200: TokenPairResponseSerializer})
     def post(self, request):
         serializer = OTPLoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -93,6 +100,7 @@ class OTPLoginView(APIView):
 class SetPasswordView(APIView):
     permission_classes = [AllowAny]
 
+    @extend_schema(request=SetPasswordSerializer, responses={200: TokenPairResponseSerializer})
     def post(self, request):
         serializer = SetPasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -106,15 +114,20 @@ class SetPasswordView(APIView):
         return Response(token_pair(user))
 
 
+@extend_schema_view(
+    post=extend_schema(request=PasswordLoginSerializer, responses={200: TokenPairResponseSerializer}),
+)
 class PasswordLoginView(TokenObtainPairView):
     permission_classes = [AllowAny]
     serializer_class = PasswordLoginSerializer
 
 
 class ProfileView(APIView):
+    @extend_schema(responses={200: UserSerializer})
     def get(self, request):
         return Response(UserSerializer(request.user).data)
 
+    @extend_schema(request=UserSerializer, responses={200: UserSerializer})
     def patch(self, request):
         serializer = UserSerializer(request.user, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
