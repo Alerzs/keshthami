@@ -20,7 +20,9 @@ def _add_months(start, months):
 
 class CreditStatus(models.TextChoices):
     PENDING = 'pending', _('Initial registration')
+    INSPECTED = 'inspected', _('Inspected by agronomist')
     APPROVED = 'approved', _('Approved')
+    REJECTED = 'rejected', _('Rejected')
 
 
 class InvestmentCredit(models.Model):
@@ -65,7 +67,6 @@ class CooperativeCultivationCredit(models.Model):
 
 
 class ProductCredit(models.Model):
-    """A fixed quantity of crop, set by the plant doctor."""
 
     class Unit(models.TextChoices):
         KILOGRAM = 'kg', _('Kilogram')
@@ -90,7 +91,6 @@ class ProductCredit(models.Model):
 
 
 class BankRankCredit(models.Model):
-    """Credit from the user's bank rank."""
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,related_name='bank_rank_credits',verbose_name=_('user'))
     status = models.CharField(_('status'),max_length=16,choices=CreditStatus.choices,default=CreditStatus.PENDING)
