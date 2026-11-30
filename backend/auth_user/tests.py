@@ -6,6 +6,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import make_password
 from django.test import RequestFactory, TestCase
+from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -103,7 +104,7 @@ class AuthAPITests(TestCase):
 
         with patch('auth_user.views.send_otp', side_effect=capture):
             response = self.client.post(
-                '/api/auth/otp/send/',
+                reverse('otp-send'),
                 {'phone_number': phone, 'purpose': purpose},
                 format='json',
             )
@@ -114,7 +115,7 @@ class AuthAPITests(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
 
         login = self.client.post(
-            '/api/auth/otp/login/',
+            reverse('otp-login'),
             {'phone_number': PHONE, 'code': code},
             format='json',
         )
@@ -127,7 +128,7 @@ class AuthAPITests(TestCase):
 
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access']}")
         profile = self.client.patch(
-            '/api/auth/me/',
+            reverse('profile'),
             {'first_name': 'Sara', 'last_name': 'Ahmadi', 'national_code': '0499370899'},
             format='json',
         )
@@ -142,7 +143,7 @@ class AuthAPITests(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
 
         updated = self.client.post(
-            '/api/auth/otp/set-password/',
+            reverse('otp-set-password'),
             {'phone_number': PHONE, 'code': code, 'password': 'a-strong-pass-1'},
             format='json',
         )
@@ -150,13 +151,13 @@ class AuthAPITests(TestCase):
         self.assertTrue(User.objects.get(username=PHONE).has_usable_password())
 
         token = self.client.post(
-            '/api/auth/token/',
+            reverse('token-obtain'),
             {'phone_number': PHONE, 'password': 'a-strong-pass-1'},
             format='json',
         )
         self.assertEqual(token.status_code, 200, token.content)
         refresh = self.client.post(
-            '/api/auth/token/refresh/',
+            reverse('token-refresh'),
             {'refresh': token.data['refresh']},
             format='json',
         )
@@ -166,7 +167,7 @@ class AuthAPITests(TestCase):
     def test_otp_only_user_cannot_login_with_password(self):
         User.objects.create(username=PHONE)
         response = self.client.post(
-            '/api/auth/token/',
+            reverse('token-obtain'),
             {'phone_number': PHONE, 'password': 'irrelevant-password'},
             format='json',
         )
@@ -175,7 +176,7 @@ class AuthAPITests(TestCase):
     def test_failed_sms_does_not_keep_the_code(self):
         with patch('auth_user.views.send_otp', side_effect=SMSError('failed')):
             response = self.client.post(
-                '/api/auth/otp/send/',
+                reverse('otp-send'),
                 {'phone_number': PHONE, 'purpose': OTP.Purpose.LOGIN},
                 format='json',
             )
@@ -191,7 +192,7 @@ class AuthAPITests(TestCase):
         User.objects.create(username=PHONE, is_active=False)
         raw = OTP.issue(PHONE, OTP.Purpose.LOGIN)
         response = self.client.post(
-            '/api/auth/otp/login/',
+            reverse('otp-login'),
             {'phone_number': PHONE, 'code': raw},
             format='json',
         )

@@ -1,0 +1,242 @@
+Project keshthami {
+  database_type: 'PostgreSQL'
+  Note: 'Project models from auth_user, finance, and shop. ORM defaults, field choices, and on_delete behavior are documented in notes.'
+}
+
+// Accounts
+
+Table auth_user_user {
+  id bigint [pk, not null, increment]
+  last_login timestamptz [null]
+  is_superuser boolean [not null, note: 'Django defaults to false.']
+  email varchar(254) [not null]
+  is_staff boolean [not null, note: 'Django defaults to false.']
+  is_active boolean [not null, note: 'Django defaults to true.']
+  date_joined timestamptz [not null, note: 'Django defaults to timezone.now.']
+  username varchar(11) [not null, unique, note: 'Mobile phone number.']
+  first_name varchar(150) [not null]
+  last_name varchar(150) [not null]
+  national_code varchar(10) [null, unique]
+  password varchar(128) [not null]
+  is_admin boolean [not null, note: 'Django defaults to false.']
+  is_verified boolean [not null, note: 'Django defaults to false.']
+
+  indexes {
+    username [name: 'auth_user_user_username_8b855c22_like', note: 'Uses the PostgreSQL varchar_pattern_ops operator class.']
+    national_code [name: 'auth_user_user_national_code_6871a399_like', note: 'Uses the PostgreSQL varchar_pattern_ops operator class.']
+  }
+}
+
+Table auth_user_otp {
+  id bigint [pk, not null, increment]
+  phone_number varchar(11) [not null]
+  code varchar(256) [not null, note: 'Hashed OTP.']
+  purpose varchar(20) [not null, note: 'Django allows login, password_set.']
+  attempts smallint [not null, note: 'Django defaults to 0.']
+  created_at timestamptz [not null, note: 'Set by Django when the record is created.']
+  expires_at timestamptz [not null]
+
+  indexes {
+    (phone_number, purpose) [name: 'auth_user_o_phone_n_819aeb_idx']
+  }
+
+  checks {
+    `attempts >= 0`
+  }
+
+  Note: 'OTP records are keyed by phone number and can exist before a user is registered.'
+}
+
+// Credit and repayments
+
+Table finance_investmentcredit {
+  id bigint [pk, not null, increment]
+  status varchar(16) [not null, note: 'Django allows pending, approved. Django defaults to pending.']
+  credit_amount numeric(14,0) [null]
+  principal_amount numeric(14,0) [not null]
+  duration_months smallint [not null]
+  user_id bigint [not null]
+  monthly_profit_percent numeric(5,2) [not null]
+  birth_certificate_image varchar(100) [not null, note: 'Storage path of the uploaded file.']
+  national_id_card_image varchar(100) [not null, note: 'Storage path of the uploaded file.']
+  investment_start_date date [null]
+
+  indexes {
+    user_id [name: 'finance_investmentcredit_user_id_b89669fa']
+  }
+
+  checks {
+    `duration_months >= 0`
+  }
+}
+
+Table finance_cooperativecultivationcredit {
+  id bigint [pk, not null, increment]
+  status varchar(16) [not null, note: 'Django allows pending, approved. Django defaults to pending.']
+  credit_amount numeric(14,0) [null]
+  crop_name varchar(150) [not null]
+  harvest_share_percent numeric(5,2) [null]
+  agronomist_id bigint [null]
+  user_id bigint [not null]
+  land_address varchar(255) [not null]
+  land_area numeric(10,2) [not null]
+
+  indexes {
+    agronomist_id [name: 'finance_cooperativecultivationcredit_agronomist_id_6298eaad']
+    user_id [name: 'finance_cooperativecultivationcredit_user_id_39f9d51d']
+  }
+}
+
+Table finance_productcredit {
+  id bigint [pk, not null, increment]
+  status varchar(16) [not null, note: 'Django allows pending, approved. Django defaults to pending.']
+  credit_amount numeric(14,0) [null]
+  crop_name varchar(150) [not null]
+  quantity numeric(12,3) [null]
+  unit varchar(8) [not null, note: 'Django allows kg, ton. An empty string is allowed.']
+  agronomist_id bigint [null]
+  user_id bigint [not null]
+  land_address varchar(255) [not null]
+  land_area numeric(10,2) [not null]
+
+  indexes {
+    agronomist_id [name: 'finance_productcredit_agronomist_id_76a02366']
+    user_id [name: 'finance_productcredit_user_id_fc18cc8c']
+  }
+}
+
+Table finance_bankrankcredit {
+  id bigint [pk, not null, increment]
+  status varchar(16) [not null, note: 'Django allows pending, approved. Django defaults to pending.']
+  credit_amount numeric(14,0) [null]
+  bank_rank varchar(32) [not null]
+  user_id bigint [not null]
+  birth_certificate_image varchar(100) [not null, note: 'Storage path of the uploaded file.']
+  national_id_card_image varchar(100) [not null, note: 'Storage path of the uploaded file.']
+
+  indexes {
+    user_id [name: 'finance_bankrankcredit_user_id_90b2c413']
+  }
+}
+
+Table finance_document {
+  id bigint [pk, not null, increment]
+  document_type varchar(32) [not null, note: 'Django allows property_deed, promissory_note, cheque, other.']
+  document_number varchar(64) [not null]
+  file varchar(100) [not null, note: 'Storage path of the uploaded file.']
+  bank_rank_credit_id bigint [not null]
+
+  indexes {
+    bank_rank_credit_id [name: 'finance_document_bank_rank_credit_id_55d7a71d']
+  }
+}
+
+Table finance_payment {
+  id bigint [pk, not null, increment]
+  total_credit_amount numeric(14,0) [not null]
+  start_date date [not null]
+  installment_count smallint [not null, note: 'Django validates a minimum of 1.']
+  status varchar(16) [not null, note: 'Django allows pending, active, completed. Django defaults to pending.']
+  user_id bigint [not null]
+
+  indexes {
+    user_id [name: 'finance_payment_user_id_e5178749']
+  }
+
+  checks {
+    `installment_count >= 0`
+  }
+
+  Note: 'Records credit used by a user. Django validates the available credit and creates installments when a payment is saved for the first time.'
+}
+
+Table finance_installment {
+  id bigint [pk, not null, increment]
+  amount numeric(14,0) [not null]
+  due_date date [not null]
+  status varchar(16) [not null, note: 'Django allows unpaid, paid, overdue. Django defaults to unpaid.']
+  payment_id bigint [not null]
+
+  indexes {
+    payment_id [name: 'finance_installment_payment_id_da429205']
+  }
+}
+
+// Shop
+
+Table shop_product {
+  id bigint [pk, not null, increment]
+  name varchar(150) [not null]
+  description text [not null]
+  price numeric(14,0) [not null]
+  is_active boolean [not null, note: 'Django defaults to true.']
+  category varchar(100) [not null, note: 'Django choices are pipe (لوله), drip_tape (نوار تیپ), fertilizer (کود), pesticide (سم), and polyethylene_pipe (لوله پلی اتیلن). An empty string is allowed.']
+  image varchar(100) [not null, note: 'Storage path of the product image. An empty string is allowed.']
+
+  checks {
+    `price > 0` [name: 'shop_product_positive_price']
+  }
+}
+
+Table shop_cartitem {
+  id bigint [pk, not null, increment]
+  quantity integer [not null, note: 'Django defaults to 1.']
+  user_id bigint [not null]
+  product_id bigint [not null]
+
+  indexes {
+    (user_id, product_id) [name: 'shop_cart_item_unique_product', unique]
+    user_id [name: 'shop_cartitem_user_id_5a7eba01']
+    product_id [name: 'shop_cartitem_product_id_09e4b7dd']
+  }
+
+  checks {
+    `quantity >= 0`
+    `quantity > 0` [name: 'shop_cart_item_positive_quantity']
+  }
+
+  Note: 'Current cart quantities. Each user has at most one cart item per product.'
+}
+
+Table shop_transaction {
+  id bigint [pk, not null, increment]
+  items jsonb [not null, note: 'Checkout snapshot. Each object stores product_id, name, unit_price as a decimal string, and quantity. The product ID is historical data.']
+  created_at timestamptz [not null, note: 'Set by Django when the record is created.']
+  payment_id bigint [not null, unique]
+
+  Note: 'One record per completed shop checkout. The payment links this purchase to its buyer, financed amount, and installments.'
+}
+
+Ref finance_bankrankcredit_user_id_90b2c413_fk_auth_user_user_id: finance_bankrankcredit.user_id > auth_user_user.id [note: 'Django uses PROTECT for on_delete.']
+Ref finance_cooperativec_agronomist_id_6298eaad_fk_auth_user: finance_cooperativecultivationcredit.agronomist_id > auth_user_user.id [note: 'Django uses PROTECT for on_delete.']
+Ref finance_cooperativec_user_id_39f9d51d_fk_auth_user: finance_cooperativecultivationcredit.user_id > auth_user_user.id [note: 'Django uses PROTECT for on_delete.']
+Ref finance_document_bank_rank_credit_id_55d7a71d_fk_finance_b: finance_document.bank_rank_credit_id > finance_bankrankcredit.id [note: 'Django uses CASCADE for on_delete.']
+Ref finance_installment_payment_id_da429205_fk_finance_payment_id: finance_installment.payment_id > finance_payment.id [note: 'Django uses CASCADE for on_delete.']
+Ref finance_investmentcredit_user_id_b89669fa_fk_auth_user_user_id: finance_investmentcredit.user_id > auth_user_user.id [note: 'Django uses PROTECT for on_delete.']
+Ref finance_payment_user_id_e5178749_fk_auth_user_user_id: finance_payment.user_id > auth_user_user.id [note: 'Django uses PROTECT for on_delete.']
+Ref finance_productcredi_agronomist_id_76a02366_fk_auth_user: finance_productcredit.agronomist_id > auth_user_user.id [note: 'Django uses PROTECT for on_delete.']
+Ref finance_productcredit_user_id_fc18cc8c_fk_auth_user_user_id: finance_productcredit.user_id > auth_user_user.id [note: 'Django uses PROTECT for on_delete.']
+Ref shop_cartitem_user_id_5a7eba01_fk_auth_user_user_id: shop_cartitem.user_id > auth_user_user.id [note: 'Django uses CASCADE for on_delete.']
+Ref shop_cartitem_product_id_09e4b7dd_fk_shop_product_id: shop_cartitem.product_id > shop_product.id [note: 'Django uses CASCADE for on_delete.']
+Ref shop_transaction_payment_id_f697961e_fk_finance_payment_id: finance_payment.id - shop_transaction.payment_id [note: 'Django uses PROTECT for on_delete.']
+
+TableGroup accounts {
+  auth_user_user
+  auth_user_otp
+}
+
+TableGroup finance {
+  finance_investmentcredit
+  finance_cooperativecultivationcredit
+  finance_productcredit
+  finance_bankrankcredit
+  finance_document
+  finance_payment
+  finance_installment
+}
+
+TableGroup shop {
+  shop_product
+  shop_cartitem
+  shop_transaction
+}
