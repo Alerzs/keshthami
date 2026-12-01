@@ -33,6 +33,36 @@ class FinanceAPITests(TestCase):
         plan = InvestmentCredit.objects.get()
         self.assertEqual((plan.user, plan.status, plan.credit_amount), (self.farmer, 'pending', None))
 
+    def test_invalid_values_are_rejected(self):
+        self.login(self.farmer)
+        bad = [
+            ('investment', {'principal_amount': -5, 'duration_months': 12, 'monthly_profit_percent': 2}),
+            ('investment', {'principal_amount': 100, 'duration_months': 0, 'monthly_profit_percent': 2}),
+            ('cooperative', {'crop_name': 'x', 'land_address': 'x', 'land_area': 0, 'harvest_share_percent': 20}),
+            ('cooperative', {'crop_name': 'x', 'land_address': 'x', 'land_area': 2, 'harvest_share_percent': 150}),
+            ('product', {'crop_name': 'x', 'land_address': 'x', 'land_area': 2, 'quantity': -1, 'unit': 'kg'}),
+        ]
+        for kind, body in bad:
+            self.assertEqual(self.client.post(f'/finance/plans/{kind}/', body, format='json').status_code, 400, body)
+
+    @override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+    def test_only_images_and_pdf_up_to_5mb(self):
+        plan = BankRankCredit.objects.create(user=self.farmer, bank_rank='A')
+        self.login(self.farmer)
+        url = f'/finance/plans/bank/{plan.id}/documents/'
+        exe = SimpleUploadedFile('virus.exe', b'x')
+        big = SimpleUploadedFile('big.jpg', b'x' * (5 * 1024 * 1024 + 1))
+        self.assertEqual(self.client.post(url, {'document_type': 'cheque', 'file': exe}).status_code, 400)
+        self.assertEqual(self.client.post(url, {'document_type': 'cheque', 'file': big}).status_code, 400)
+        r = self.client.post('/finance/plans/bank/', {'bank_rank': 'A', 'national_id_card_image': exe})
+        self.assertEqual(r.status_code, 400)
+
+    def test_admin_credit_must_be_positive(self):
+        self.create_investment()
+        self.login(self.admin)
+        url = f'/finance/admin/plans/investment/{InvestmentCredit.objects.get().id}/'
+        self.assertEqual(self.client.patch(url, {'credit_amount': -100}, format='json').status_code, 400)
+
     def test_unverified_user_is_blocked(self):
         self.farmer.is_verified = False
         self.farmer.save()
