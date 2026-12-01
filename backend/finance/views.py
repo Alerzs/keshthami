@@ -2,12 +2,12 @@ from functools import lru_cache
 
 from django.core.files.storage import default_storage
 from django.db import transaction
-from django.db.models import Sum
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema, inline_serializer
 from rest_framework import generics, serializers
 from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -109,11 +109,11 @@ class MySummaryView(APIView):
         'payments': PaymentSerializer(many=True),
     })})
     def get(self, request):
-        unpaid = Installment.objects.filter(payment__user=request.user).exclude(status=InstallmentStatus.PAID)
+        payments = PaymentSerializer(payments_of(user=request.user), many=True).data
         return Response({
             'available_credit': available_credit(request.user),
-            'remaining_debt': unpaid.aggregate(total=Sum('amount'))['total'] or 0,
-            'payments': PaymentSerializer(payments_of(user=request.user), many=True).data,
+            'remaining_debt': sum(p['remaining'] for p in payments),  # no extra query
+            'payments': payments,
         })
 
 
@@ -141,6 +141,11 @@ class FinanceFileView(APIView):
 
 
 # ---------- admin ----------
+
+class AdminPage(PageNumberPagination):
+    """Admin lists come 50 per page: ?page=2 for the next ones."""
+    page_size = 50
+
 
 def user_filter(request, field='user_id'):
     """Optional ?user=<id> filter. A non-number gives 400 instead of a server error."""
@@ -188,17 +193,19 @@ class AdminPaymentListView(generics.ListAPIView):
     """payments with installments"""
     permission_classes = [IsAdmin]
     serializer_class = PaymentSerializer
+    pagination_class = AdminPage
 
     def get_queryset(self):
-        return payments_of(**user_filter(self.request))
+        return payments_of(**user_filter(self.request)).order_by('-id')
 
 
 class AdminInstallmentListView(generics.ListAPIView):
     permission_classes = [IsAdmin]
     serializer_class = InstallmentSerializer
+    pagination_class = AdminPage
 
     def get_queryset(self):
-        return Installment.objects.filter(**user_filter(self.request, 'payment__user_id'))
+        return Installment.objects.filter(**user_filter(self.request, 'payment__user_id')).order_by('due_date', 'id')
 
 
 class AdminInstallmentUpdateView(generics.UpdateAPIView):
@@ -208,6 +215,6 @@ class AdminInstallmentUpdateView(generics.UpdateAPIView):
     http_method_names = ['patch']
 
     def perform_update(self, serializer):
-        payment = serializer.save().payment
-        all_paid = not payment.installments.exclude(status=InstallmentStatus.PAID).exists()
-        Payment.objects.filter(pk=payment.pk).update(status=PaymentStatus.COMPLETED if all_paid else PaymentStatus.ACTIVE)
+        payment_id = serializer.save().payment_id
+        all_paid = not Installment.objects.filter(payment_id=payment_id).exclude(status=InstallmentStatus.PAID).exists()
+        Payment.objects.filter(pk=payment_id).update(status=PaymentStatus.COMPLETED if all_paid else PaymentStatus.ACTIVE)

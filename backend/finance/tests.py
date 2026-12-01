@@ -144,10 +144,10 @@ class FinanceAPITests(TestCase):
     def test_admin_lists_and_updates_installments(self):
         self.create_payment()
         r = self.client.get(f'/finance/admin/installments/?user={self.farmer.id}')
-        self.assertEqual(len(r.data), 3)
-        r = self.client.patch(f'/finance/admin/installments/{r.data[0]["id"]}/', {'status': 'paid'}, format='json')
+        self.assertEqual(r.data['count'], 3)
+        r = self.client.patch(f'/finance/admin/installments/{r.data["results"][0]["id"]}/', {'status': 'paid'}, format='json')
         self.assertEqual(r.data['status'], 'paid')
-        self.assertEqual(len(self.client.get('/finance/admin/payments/').data), 1)
+        self.assertEqual(self.client.get('/finance/admin/payments/').data['count'], 1)
 
     def test_summary_shows_purchases_paid_and_remaining(self):
         self.create_payment()
@@ -188,7 +188,7 @@ class FinanceAPITests(TestCase):
         self.create_payment()
         Payment.objects.get().installments.update(due_date=date.today() - timedelta(days=1))
         r = self.client.get('/finance/admin/installments/')
-        self.assertEqual({i['status'] for i in r.data}, {'overdue'})
+        self.assertEqual({i['status'] for i in r.data['results']}, {'overdue'})
 
     def test_available_credit_is_one_query(self):
         self.create_payment()  # 1200 approved, 1200 spent
