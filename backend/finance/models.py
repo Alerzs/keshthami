@@ -6,7 +6,8 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models, transaction
-from django.db.models import Sum
+from django.db.models import OuterRef, Subquery, Sum
+from django.db.models.functions import Coalesce
 from django.utils.translation import gettext_lazy as _
 
 
@@ -129,22 +130,25 @@ class Document(models.Model):
         return self.get_document_type_display()
 
 
+def _sum_for_user(queryset, field):
+    """Subquery: sum of `field` in `queryset` for the outer user (0 if nothing)."""
+    total = queryset.filter(user=OuterRef('pk')).values('user').annotate(total=Sum(field)).values('total')
+    return Coalesce(Subquery(total), Decimal('0'), output_field=models.DecimalField(max_digits=16, decimal_places=0))
+
+
+def _approved(model):
+    return _sum_for_user(model.objects.filter(status=CreditStatus.APPROVED), 'credit_amount')
+
+
 def available_credit(user, exclude_payment=None):
-    """Approved credit left for a user after existing payments."""
-
-    granted = Decimal('0')
-    for model in (InvestmentCredit, CooperativeCultivationCredit, ProductCredit, BankRankCredit):
-        granted += (
-            model.objects.filter(user=user, status=CreditStatus.APPROVED)
-            .aggregate(total=Sum('credit_amount'))['total']
-            or Decimal('0')
-        )
-
-    payments = Payment.objects.filter(user=user)
+    """Approved credit left for a user after existing payments, in one query."""
+    payments = Payment.objects.all()
     if getattr(exclude_payment, 'pk', None):
         payments = payments.exclude(pk=exclude_payment.pk)
-    consumed = payments.aggregate(total=Sum('total_credit_amount'))['total'] or Decimal('0')
-    return granted - consumed
+    granted = (_approved(InvestmentCredit) + _approved(CooperativeCultivationCredit)
+               + _approved(ProductCredit) + _approved(BankRankCredit))
+    spent = _sum_for_user(payments, 'total_credit_amount')
+    return get_user_model().objects.filter(pk=user.pk).annotate(left=granted - spent).values_list('left', flat=True).get()
 
 
 class PaymentStatus(models.TextChoices):

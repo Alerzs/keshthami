@@ -9,7 +9,7 @@ from auth_user.models import User
 
 from shop.models import Transaction
 
-from .models import BankRankCredit, CooperativeCultivationCredit, InvestmentCredit, Payment
+from .models import BankRankCredit, CooperativeCultivationCredit, InvestmentCredit, Payment, available_credit
 
 
 class FinanceAPITests(TestCase):
@@ -189,6 +189,13 @@ class FinanceAPITests(TestCase):
         Payment.objects.get().installments.update(due_date=date.today() - timedelta(days=1))
         r = self.client.get('/finance/admin/installments/')
         self.assertEqual({i['status'] for i in r.data}, {'overdue'})
+
+    def test_available_credit_is_one_query(self):
+        self.create_payment()  # 1200 approved, 1200 spent
+        CooperativeCultivationCredit.objects.create(user=self.farmer, crop_name='x', land_address='x', land_area=1,
+                                                    status='approved', credit_amount=300)
+        with self.assertNumQueries(1):
+            self.assertEqual(available_credit(self.farmer), 300)
 
     def test_farmer_sees_available_credit(self):
         InvestmentCredit.objects.create(user=self.farmer, principal_amount=1, duration_months=1,
