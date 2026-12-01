@@ -6,7 +6,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
-from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView as JWTTokenRefreshView
 
 from .models import OTP, OTPCooldown
 from .serializers import (
@@ -35,6 +35,7 @@ class SendOTPView(APIView):
     permission_classes = [AllowAny]
 
     @extend_schema(
+        summary='Send a one-time code by SMS for login or setting a password.',
         request=SendOTPSerializer,
         responses={200: inline_serializer('OTPDeliveryResponse', fields={'detail': serializers.CharField()})},
     )
@@ -78,7 +79,11 @@ class SendOTPView(APIView):
 class OTPLoginView(APIView):
     permission_classes = [AllowAny]
 
-    @extend_schema(request=OTPLoginSerializer, responses={200: TokenPairResponseSerializer})
+    @extend_schema(
+        summary='Log in or register with a phone number and one-time code.',
+        request=OTPLoginSerializer,
+        responses={200: TokenPairResponseSerializer},
+    )
     def post(self, request):
         serializer = OTPLoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -100,7 +105,11 @@ class OTPLoginView(APIView):
 class SetPasswordView(APIView):
     permission_classes = [AllowAny]
 
-    @extend_schema(request=SetPasswordSerializer, responses={200: TokenPairResponseSerializer})
+    @extend_schema(
+        summary='Set a password with a one-time code and return tokens.',
+        request=SetPasswordSerializer,
+        responses={200: TokenPairResponseSerializer},
+    )
     def post(self, request):
         serializer = SetPasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -115,7 +124,11 @@ class SetPasswordView(APIView):
 
 
 @extend_schema_view(
-    post=extend_schema(request=PasswordLoginSerializer, responses={200: TokenPairResponseSerializer}),
+    post=extend_schema(
+        summary='Log in with a phone number and password.',
+        request=PasswordLoginSerializer,
+        responses={200: TokenPairResponseSerializer},
+    ),
 )
 class PasswordLoginView(TokenObtainPairView):
     permission_classes = [AllowAny]
@@ -123,13 +136,24 @@ class PasswordLoginView(TokenObtainPairView):
 
 
 class ProfileView(APIView):
-    @extend_schema(responses={200: UserSerializer})
+    @extend_schema(summary='Return the signed-in user profile.', responses={200: UserSerializer})
     def get(self, request):
         return Response(UserSerializer(request.user).data)
 
-    @extend_schema(request=UserSerializer, responses={200: UserSerializer})
+    @extend_schema(
+        summary='Update the signed-in user name or national code.',
+        request=UserSerializer,
+        responses={200: UserSerializer},
+    )
     def patch(self, request):
         serializer = UserSerializer(request.user, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(serializer.data)
+
+
+@extend_schema_view(
+    post=extend_schema(summary='Exchange a refresh token for a new access token.'),
+)
+class TokenRefreshView(JWTTokenRefreshView):
+    pass

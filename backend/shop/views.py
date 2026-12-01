@@ -27,18 +27,21 @@ from .serializers import (
 )
 
 
+@extend_schema(summary='List active products.')
 class ProductListView(ListAPIView):
     permission_classes = (AllowAny,)
     serializer_class = ProductSerializer
     queryset = Product.objects.filter(is_active=True).order_by("pk")
 
 
+@extend_schema(summary='Return one active product.')
 class ProductDetailView(RetrieveAPIView):
     permission_classes = (AllowAny,)
     serializer_class = ProductSerializer
     queryset = Product.objects.filter(is_active=True)
 
 
+@extend_schema(summary='List the signed-in user cart.')
 class CartView(ListAPIView):
     permission_classes = (IsAuthenticated,)
     serializer_class = CartItemSerializer
@@ -55,7 +58,7 @@ class CartItemView(APIView):
     permission_classes = (IsAuthenticated,)
 
     @extend_schema(
-        description='Set the final quantity of an active product in the current cart.',
+        summary='Set a product quantity in the cart.',
         request=CartQuantitySerializer,
         responses={200: CartItemSerializer, 201: CartItemSerializer},
     )
@@ -77,7 +80,7 @@ class CartItemView(APIView):
             status=response_status,
         )
 
-    @extend_schema(request=None, responses={204: None})
+    @extend_schema(summary='Remove a product from the cart.', request=None, responses={204: None})
     @transaction.atomic
     def delete(self, request, product_id):
         get_user_model().objects.select_for_update().get(pk=request.user.pk)
@@ -89,7 +92,7 @@ class CheckoutView(APIView):
     permission_classes = (IsVerified,)
 
     @extend_schema(
-        description='Register a credit purchase for the current verified account.',
+        summary='Buy the cart on credit and create installments.',
         request=CheckoutSerializer,
         responses={201: TransactionSerializer},
     )
