@@ -65,7 +65,10 @@ def plans_by_kind(name, admin=False):
 class MyPlansView(APIView):
     permission_classes = [IsVerified]
 
-    @extend_schema(responses={200: plans_by_kind('MyPlans')})
+    @extend_schema(
+        summary='List the signed-in user credit plans, grouped by type.',
+        responses={200: plans_by_kind('MyPlans')},
+    )
     def get(self, request):
         return Response(plans_of(request, {'user': request.user}))
 
@@ -73,7 +76,11 @@ class MyPlansView(APIView):
 class PlanCreateView(APIView):
     permission_classes = [IsVerified]
 
-    @extend_schema(request=any_plan('Plan'), responses={201: any_plan('Plan')})
+    @extend_schema(
+        summary='Submit a credit plan. Kind is investment, cooperative, product, or bank.',
+        request=any_plan('Plan'),
+        responses={201: any_plan('Plan')},
+    )
     def post(self, request, kind):
         _, serializer_class = get_plan(kind)
         serializer = serializer_class(data=request.data, context={'request': request})
@@ -82,6 +89,7 @@ class PlanCreateView(APIView):
         return Response(serializer.data, status=201)
 
 
+@extend_schema(summary='Attach a collateral document to one of your bank-rank plans.')
 class DocumentCreateView(generics.CreateAPIView):
     permission_classes = [IsVerified]
     serializer_class = DocumentSerializer
@@ -92,17 +100,19 @@ class DocumentCreateView(generics.CreateAPIView):
 
 
 class MyCreditView(APIView):
-    """remaining credit"""
     permission_classes = [IsVerified]
 
-    @extend_schema(responses={200: inline_serializer('AvailableCredit', fields={
-        'available_credit': serializers.DecimalField(max_digits=14, decimal_places=0)})})
+    @extend_schema(
+        summary='Return the signed-in user remaining credit.',
+        responses={200: inline_serializer('AvailableCredit', fields={
+            'available_credit': serializers.DecimalField(max_digits=14, decimal_places=0)})},
+    )
     def get(self, request):
         return Response({'available_credit': available_credit(request.user)})
 
 
+@extend_schema(summary='List the signed-in user payments and their installments.')
 class MyPaymentsView(generics.ListAPIView):
-    """payments with their installments"""
     permission_classes = [IsVerified]
     serializer_class = PaymentSerializer
 
@@ -113,10 +123,12 @@ class MyPaymentsView(generics.ListAPIView):
 # ---------- admin ----------
 
 class AdminPlansView(APIView):
-    """all plans"""
     permission_classes = [IsAdmin]
 
-    @extend_schema(responses={200: plans_by_kind('AdminPlans', admin=True)})
+    @extend_schema(
+        summary='List all credit plans, optionally filtered by user id.',
+        responses={200: plans_by_kind('AdminPlans', admin=True)},
+    )
     def get(self, request):
         user = request.query_params.get('user')
         return Response(plans_of(request, {'user_id': user} if user else {}, admin=True))
@@ -125,7 +137,11 @@ class AdminPlansView(APIView):
 class AdminPlanUpdateView(APIView):
     permission_classes = [IsAdmin]
 
-    @extend_schema(request=any_plan('AdminPlan', admin=True), responses={200: any_plan('AdminPlan', admin=True)})
+    @extend_schema(
+        summary='Update a credit plan status, amount, or review fields.',
+        request=any_plan('AdminPlan', admin=True),
+        responses={200: any_plan('AdminPlan', admin=True)},
+    )
     def patch(self, request, kind, pk):
         model, serializer_class = get_plan(kind, admin=True)
         plan = get_object_or_404(model, pk=pk)
@@ -141,8 +157,8 @@ class AdminPlanUpdateView(APIView):
         return Response(serializer.data)
 
 
+@extend_schema(summary='List payments and installments, optionally filtered by user id.')
 class AdminPaymentListView(generics.ListAPIView):
-    """payments with installments"""
     permission_classes = [IsAdmin]
     serializer_class = PaymentSerializer
 
@@ -152,8 +168,8 @@ class AdminPaymentListView(generics.ListAPIView):
         return payments.filter(user_id=user) if user else payments
 
 
+@extend_schema(summary='List installments, optionally filtered by user id.')
 class AdminInstallmentListView(generics.ListAPIView):
-    """installments, optional"""
     permission_classes = [IsAdmin]
     serializer_class = InstallmentSerializer
 
@@ -162,6 +178,7 @@ class AdminInstallmentListView(generics.ListAPIView):
         return Installment.objects.filter(payment__user_id=user) if user else Installment.objects.all()
 
 
+@extend_schema(summary='Mark an installment paid or unpaid.')
 class AdminInstallmentUpdateView(generics.UpdateAPIView):
     permission_classes = [IsAdmin]
     serializer_class = InstallmentSerializer

@@ -4,7 +4,6 @@ from unittest.mock import MagicMock, patch
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.contrib.auth.hashers import make_password
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -40,26 +39,45 @@ class OTPModelTests(TestCase):
         self.assertFalse(OTP.objects.filter(phone_number=PHONE).exists())
         self.assertFalse(OTP.consume(PHONE, OTP.Purpose.LOGIN, raw))
 
-    def test_expired_codes_are_deleted_on_access(self):
+    def test_expired_code_is_rejected_for_that_phone_only(self):
+        other = '09120000099'
+        expired = timezone.now() - timedelta(seconds=1)
         OTP.objects.create(
             phone_number=PHONE,
-            code=make_password('12345'),
+            code='expired',
             purpose=OTP.Purpose.LOGIN,
-            expires_at=timezone.now() - timedelta(seconds=1),
+            expires_at=expired,
         )
-        self.assertEqual(OTP.objects.count(), 0)
+        OTP.objects.create(
+            phone_number=other,
+            code='expired',
+            purpose=OTP.Purpose.LOGIN,
+            expires_at=expired,
+        )
+
+        self.assertEqual(OTP.objects.count(), 2)
+        self.assertFalse(OTP.consume(PHONE, OTP.Purpose.LOGIN, '12345'))
+        self.assertFalse(OTP.objects.filter(phone_number=PHONE).exists())
+        self.assertTrue(OTP.objects.filter(phone_number=other).exists())
+
+        OTP.issue(PHONE, OTP.Purpose.LOGIN)
+        self.assertEqual(OTP.objects.filter(phone_number=PHONE).count(), 1)
+        self.assertTrue(OTP.objects.filter(phone_number=other).exists())
+
+    def test_code_is_stored_as_hmac(self):
+        raw = OTP.issue(PHONE, OTP.Purpose.LOGIN)
+        stored = OTP.objects.get(phone_number=PHONE).code
+        self.assertNotEqual(stored, raw)
+        self.assertEqual(len(stored), 64)
+        self.assertNotIn('pbkdf2', stored)
 
     def test_too_many_attempts_delete_the_code(self):
-        OTP.objects.create(
-            phone_number=PHONE,
-            code=make_password('12345'),
-            purpose=OTP.Purpose.LOGIN,
-            expires_at=timezone.now() + timedelta(minutes=2),
-        )
+        raw = OTP.issue(PHONE, OTP.Purpose.LOGIN)
+        wrong = '00000' if raw != '00000' else '11111'
         for _ in range(4):
-            self.assertFalse(OTP.consume(PHONE, OTP.Purpose.LOGIN, '00000'))
+            self.assertFalse(OTP.consume(PHONE, OTP.Purpose.LOGIN, wrong))
         self.assertEqual(OTP.objects.count(), 1)
-        self.assertFalse(OTP.consume(PHONE, OTP.Purpose.LOGIN, '00000'))
+        self.assertFalse(OTP.consume(PHONE, OTP.Purpose.LOGIN, wrong))
         self.assertEqual(OTP.objects.count(), 0)
 
     def test_resend_is_rate_limited(self):

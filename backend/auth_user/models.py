@@ -1,8 +1,9 @@
+import hashlib
+import hmac
 import secrets
 from datetime import timedelta
 from math import ceil
 from django.conf import settings
-from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.models import AbstractUser
 from django.core.validators import RegexValidator
 from django.db import models
@@ -67,13 +68,6 @@ class OTPCooldown(Exception):
         self.retry_after = retry_after
 
 
-class OTPManager(models.Manager):
-    def get_queryset(self):
-        queryset = super().get_queryset()
-        queryset.filter(expires_at__lte=timezone.now()).delete()
-        return queryset
-
-
 class OTP(models.Model):
     class Purpose(models.TextChoices):
         LOGIN = 'login', _('Login')
@@ -86,8 +80,6 @@ class OTP(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
 
-    objects = OTPManager()
-
     class Meta:
         indexes = [
             models.Index(fields=['phone_number', 'purpose']),
@@ -98,22 +90,29 @@ class OTP(models.Model):
         return f'{self.phone_number} ({self.purpose})'
 
     @classmethod
+    def _for_phone(cls, phone_number, purpose):
+        return cls.objects.filter(phone_number=phone_number, purpose=purpose)
+
+    @classmethod
+    def _digest(cls, phone_number, purpose, raw_code):
+        payload = f'{phone_number}:{purpose}:{raw_code}'.encode()
+        return hmac.new(settings.SECRET_KEY.encode(), payload, hashlib.sha256).hexdigest()
+
+    @classmethod
     def issue(cls, phone_number, purpose):
         now = timezone.now()
-        current = cls.objects.filter(
-            phone_number=phone_number,
-            purpose=purpose,
-        ).first()
-        if current is not None:
+        current = cls._for_phone(phone_number, purpose).first()
+        if current is not None and current.expires_at > now:
             retry_after = settings.OTP_RESEND_SECONDS - (now - current.created_at).total_seconds()
             if retry_after > 0:
                 raise OTPCooldown(ceil(retry_after))
-            cls.objects.filter(phone_number=phone_number, purpose=purpose).delete()
+        if current is not None:
+            cls._for_phone(phone_number, purpose).delete()
 
         raw_code = f'{secrets.randbelow(10 ** settings.OTP_LENGTH):0{settings.OTP_LENGTH}d}'
         cls.objects.create(
             phone_number=phone_number,
-            code=make_password(raw_code),
+            code=cls._digest(phone_number, purpose, raw_code),
             purpose=purpose,
             expires_at=now + timedelta(seconds=settings.OTP_TTL_SECONDS),
         )
@@ -121,14 +120,19 @@ class OTP(models.Model):
 
     @classmethod
     def consume(cls, phone_number, purpose, raw_code):
-        otp = cls.objects.filter(phone_number=phone_number, purpose=purpose).first()
-        if otp is None or not check_password(raw_code, otp.code):
-            if otp is not None:
-                otp.attempts += 1
-                if otp.attempts >= settings.OTP_MAX_ATTEMPTS:
-                    cls.objects.filter(phone_number=phone_number, purpose=purpose).delete()
-                else:
-                    otp.save(update_fields=['attempts'])
+        otp = cls._for_phone(phone_number, purpose).first()
+        if otp is None:
             return False
-        cls.objects.filter(phone_number=phone_number, purpose=purpose).delete()
+        if otp.expires_at <= timezone.now():
+            cls._for_phone(phone_number, purpose).filter(expires_at__lte=timezone.now()).delete()
+            return False
+        digest = cls._digest(phone_number, purpose, raw_code)
+        if len(otp.code) != len(digest) or not hmac.compare_digest(otp.code, digest):
+            otp.attempts += 1
+            if otp.attempts >= settings.OTP_MAX_ATTEMPTS:
+                cls._for_phone(phone_number, purpose).delete()
+            else:
+                otp.save(update_fields=['attempts'])
+            return False
+        cls._for_phone(phone_number, purpose).delete()
         return True
