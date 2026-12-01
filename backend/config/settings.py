@@ -136,6 +136,7 @@ SPECTACULAR_SETTINGS = {
     'SERVE_INCLUDE_SCHEMA': False,
     'SWAGGER_UI_DIST': 'SIDECAR',
     'SWAGGER_UI_FAVICON_HREF': 'SIDECAR',
+    'COMPONENT_SPLIT_REQUEST': True,  # file fields get an upload button in Swagger
     'ENUM_NAME_OVERRIDES': {  # finance has three different "status" choice sets
         'CreditStatusEnum': 'finance.models.CreditStatus',
         'PaymentStatusEnum': 'finance.models.PaymentStatus',

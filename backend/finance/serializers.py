@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.utils import timezone
 from rest_framework import serializers
 
@@ -37,7 +39,17 @@ class InstallmentSerializer(serializers.ModelSerializer):
 
 class PaymentSerializer(serializers.ModelSerializer):
     installments = InstallmentSerializer(many=True, read_only=True)
+    items = serializers.JSONField(source='shop_transaction.items', read_only=True, default=list)  # sabad kharid
+    paid = serializers.SerializerMethodField()
+    remaining = serializers.SerializerMethodField()
 
     class Meta:
         model = Payment
-        fields = ['id', 'user', 'total_credit_amount', 'start_date', 'installment_count', 'status', 'installments']
+        fields = ['id', 'user', 'total_credit_amount', 'paid', 'remaining', 'start_date',
+                  'installment_count', 'status', 'items', 'installments']
+
+    def get_paid(self, obj) -> Decimal:
+        return sum(i.amount for i in obj.installments.all() if i.status == 'paid')
+
+    def get_remaining(self, obj) -> Decimal:
+        return obj.total_credit_amount - self.get_paid(obj)

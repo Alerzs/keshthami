@@ -1,5 +1,9 @@
 from functools import lru_cache
 
+from django.core.files.storage import default_storage
+from django.db import transaction
+from django.db.models import Sum
+from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema, inline_serializer
 from rest_framework import generics, serializers
@@ -10,7 +14,7 @@ from rest_framework.views import APIView
 from auth_user.permissions import IsAdmin, IsVerified
 
 from .models import (
-    BankRankCredit, CooperativeCultivationCredit, CreditStatus, Installment, InstallmentStatus,
+    BankRankCredit, CooperativeCultivationCredit, CreditStatus, Document, Installment, InstallmentStatus,
     InvestmentCredit, Payment, PaymentStatus, ProductCredit, available_credit,
 )
 from .serializers import DocumentSerializer, InstallmentSerializer, PaymentSerializer, plan_serializer
@@ -44,12 +48,11 @@ def plans_of(request, queryset_filter, admin=False):
         model, serializer = get_plan(kind, admin)
         plans = model.objects.filter(**queryset_filter)
         if kind == 'bank':
-            plans = plans.prefetch_related('documents')  # one query for all documents
+            plans = plans.prefetch_related('documents') 
         data[kind] = serializer(plans, many=True, context={'request': request}).data
     return data
 
 
-# Swagger schemas: a plan body is one of the 4 plan serializers
 def any_plan(name, admin=False):
     return PolymorphicProxySerializer(
         component_name=name, serializers=[get_plan(kind, admin)[1] for kind in PLANS], resource_type_field_name=None,
@@ -91,26 +94,63 @@ class DocumentCreateView(generics.CreateAPIView):
         serializer.save(bank_rank_credit=plan)
 
 
-class MyCreditView(APIView):
-    """remaining credit"""
+def payments_of(**filters):
+    """Payments with their installments and shop purchase"""
+    return Payment.objects.filter(**filters).select_related('shop_transaction').prefetch_related('installments')
+
+
+class MySummaryView(APIView):
+    """Everything about money in one place: credit, debt and purchases with installments."""
     permission_classes = [IsVerified]
 
-    @extend_schema(responses={200: inline_serializer('AvailableCredit', fields={
-        'available_credit': serializers.DecimalField(max_digits=14, decimal_places=0)})})
+    @extend_schema(responses={200: inline_serializer('MySummary', fields={
+        'available_credit': serializers.DecimalField(max_digits=14, decimal_places=0),
+        'remaining_debt': serializers.DecimalField(max_digits=14, decimal_places=0),
+        'payments': PaymentSerializer(many=True),
+    })})
     def get(self, request):
-        return Response({'available_credit': available_credit(request.user)})
+        unpaid = Installment.objects.filter(payment__user=request.user).exclude(status=InstallmentStatus.PAID)
+        return Response({
+            'available_credit': available_credit(request.user),
+            'remaining_debt': unpaid.aggregate(total=Sum('amount'))['total'] or 0,
+            'payments': PaymentSerializer(payments_of(user=request.user), many=True).data,
+        })
 
 
-class MyPaymentsView(generics.ListAPIView):
-    """payments with their installments"""
-    permission_classes = [IsVerified]
-    serializer_class = PaymentSerializer
+# files a user may download: (model, file field, path to the owner)
+PRIVATE_FILES = [
+    (BankRankCredit, 'birth_certificate_image', 'user'),
+    (BankRankCredit, 'national_id_card_image', 'user'),
+    (Document, 'file', 'bank_rank_credit__user'),
+]
 
-    def get_queryset(self):
-        return Payment.objects.filter(user=self.request.user).prefetch_related('installments')
+
+@extend_schema(exclude=True)
+class FinanceFileView(APIView):
+    """Upload the finance file (ID card...) only to owner or an admin"""
+
+    def get(self, request, path):
+        name = f'finance/{path}'
+        for model, field, owner in PRIVATE_FILES:
+            files = model.objects.filter(**{field: name})
+            if not request.user.is_admin:
+                files = files.filter(**{owner: request.user})
+            if files.exists():
+                return FileResponse(default_storage.open(name))
+        raise Http404
 
 
 # ---------- admin ----------
+
+def user_filter(request, field='user_id'):
+    """Optional ?user=<id> filter. A non-number gives 400 instead of a server error."""
+    user = request.query_params.get('user')
+    if user is None:
+        return {}
+    if not user.isdigit():
+        raise ValidationError({'user': 'Must be a user id (number).'})
+    return {field: user}
+
 
 class AdminPlansView(APIView):
     """all plans"""
@@ -118,8 +158,7 @@ class AdminPlansView(APIView):
 
     @extend_schema(responses={200: plans_by_kind('AdminPlans', admin=True)})
     def get(self, request):
-        user = request.query_params.get('user')
-        return Response(plans_of(request, {'user_id': user} if user else {}, admin=True))
+        return Response(plans_of(request, user_filter(request), admin=True))
 
 
 class AdminPlanUpdateView(APIView):
@@ -137,7 +176,11 @@ class AdminPlanUpdateView(APIView):
             raise ValidationError(f'Status cannot change from {old} to {new}.')
         if new == CreditStatus.APPROVED and not data.get('credit_amount', plan.credit_amount):
             raise ValidationError('To approve, send credit_amount.')
-        serializer.save()
+        with transaction.atomic():
+            serializer.save()
+            # credit can't go below what the user has already spent in the shop
+            if 'credit_amount' in data and available_credit(plan.user) < 0:
+                raise ValidationError({'credit_amount': 'Less than what the user has already spent.'})
         return Response(serializer.data)
 
 
@@ -147,19 +190,15 @@ class AdminPaymentListView(generics.ListAPIView):
     serializer_class = PaymentSerializer
 
     def get_queryset(self):
-        user = self.request.query_params.get('user')
-        payments = Payment.objects.prefetch_related('installments')
-        return payments.filter(user_id=user) if user else payments
+        return payments_of(**user_filter(self.request))
 
 
 class AdminInstallmentListView(generics.ListAPIView):
-    """installments, optional"""
     permission_classes = [IsAdmin]
     serializer_class = InstallmentSerializer
 
     def get_queryset(self):
-        user = self.request.query_params.get('user')
-        return Installment.objects.filter(payment__user_id=user) if user else Installment.objects.all()
+        return Installment.objects.filter(**user_filter(self.request, 'payment__user_id'))
 
 
 class AdminInstallmentUpdateView(generics.UpdateAPIView):

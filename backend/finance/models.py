@@ -47,7 +47,7 @@ class InvestmentCredit(models.Model):
 
 
 class CooperativeCultivationCredit(models.Model):
-    """A percentage of the harvest, set by the plant doctor."""
+    """A percentage of the harvest"""
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,related_name='cooperative_cultivation_credits',verbose_name=_('user'))
     status = models.CharField(_('status'),max_length=16,choices=CreditStatus.choices,default=CreditStatus.PENDING)

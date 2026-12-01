@@ -1,9 +1,13 @@
+import tempfile
 from datetime import date, timedelta
 
-from django.test import TestCase
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from auth_user.models import User
+
+from shop.models import Transaction
 
 from .models import BankRankCredit, CooperativeCultivationCredit, InvestmentCredit, Payment
 
@@ -64,7 +68,7 @@ class FinanceAPITests(TestCase):
         self.assertEqual(r.status_code, 200, r.data)
         self.assertEqual(Payment.objects.count(), 0)  # payments come from shop purchases
         self.login(self.farmer)
-        self.assertEqual(self.client.get('/finance/credit/').data['available_credit'], 1200)
+        self.assertEqual(self.client.get('/finance/summary/').data['available_credit'], 1200)
 
     def create_payment(self):
         """A shop-style purchase: 1200 credit spent in 3 installments."""
@@ -72,6 +76,19 @@ class FinanceAPITests(TestCase):
                                         monthly_profit_percent=1, status='approved', credit_amount=1200)
         Payment.objects.create(user=self.farmer, total_credit_amount=1200, start_date=date(2026, 12, 1), installment_count=3)
         self.login(self.admin)
+
+    def test_credit_cannot_go_below_spent(self):
+        self.create_payment()  # 1200 credit, all 1200 spent
+        url = f'/finance/admin/plans/investment/{InvestmentCredit.objects.get().id}/'
+        self.assertEqual(self.client.patch(url, {'credit_amount': 1000}, format='json').status_code, 400)
+        self.assertEqual(InvestmentCredit.objects.get().credit_amount, 1200)  # unchanged
+        self.assertEqual(self.client.patch(url, {'credit_amount': 1500}, format='json').status_code, 200)
+
+    def test_bad_user_filter_gives_400(self):
+        self.login(self.admin)
+        for url in ['/finance/admin/plans/', '/finance/admin/payments/', '/finance/admin/installments/']:
+            self.assertEqual(self.client.get(url + '?user=abc').status_code, 400)
+            self.assertEqual(self.client.get(url + f'?user={self.farmer.id}').status_code, 200)
 
     def test_cooperative_needs_inspection_before_approval(self):
         plan = CooperativeCultivationCredit.objects.create(user=self.farmer, crop_name='wheat', land_address='x', land_area=2)
@@ -102,15 +119,32 @@ class FinanceAPITests(TestCase):
         self.assertEqual(r.data['status'], 'paid')
         self.assertEqual(len(self.client.get('/finance/admin/payments/').data), 1)
 
-    def test_farmer_sees_only_own_installments(self):
+    def test_summary_shows_purchases_paid_and_remaining(self):
         self.create_payment()
-        other = User.objects.create(username='09120000003', is_verified=True)
-        self.login(other)
-        self.assertEqual(self.client.get('/finance/payments/').data, [])
+        payment = Payment.objects.get()
+        Transaction.objects.create(payment=payment, items=[{'name': 'fertilizer', 'quantity': 2}])
+        payment.installments.filter(pk=payment.installments.first().pk).update(status='paid')
+        self.login(User.objects.create(username='09120000003', is_verified=True))
+        self.assertEqual(self.client.get('/finance/summary/').data['payments'], [])  # not mine
         self.login(self.farmer)
-        r = self.client.get('/finance/payments/')
-        self.assertEqual(len(r.data), 1)
-        self.assertEqual(len(r.data[0]['installments']), 3)
+        data = self.client.get('/finance/summary/').data
+        self.assertEqual((data['available_credit'], data['remaining_debt']), (0, 800))
+        p = data['payments'][0]
+        self.assertEqual((p['paid'], p['remaining'], p['items'][0]['name']), (400, 800, 'fertilizer'))
+        self.assertEqual(len(p['installments']), 3)
+
+    @override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+    def test_uploaded_file_only_for_owner_and_admin(self):
+        plan = BankRankCredit.objects.create(user=self.farmer, bank_rank='A')
+        self.login(self.farmer)
+        r = self.client.post(f'/finance/plans/bank/{plan.id}/documents/',
+                             {'document_type': 'cheque', 'file': SimpleUploadedFile('c.jpg', b'img')})
+        link = r.data['file'].replace('http://testserver', '')
+        self.assertEqual(b''.join(self.client.get(link).streaming_content), b'img')  # owner
+        self.login(self.admin)
+        self.assertEqual(self.client.get(link).status_code, 200)  # admin
+        self.login(User.objects.create(username='09120000003', is_verified=True))
+        self.assertEqual(self.client.get(link).status_code, 404)  # someone else
 
     def test_payment_completes_when_all_installments_paid(self):
         self.create_payment()
@@ -130,7 +164,7 @@ class FinanceAPITests(TestCase):
         InvestmentCredit.objects.create(user=self.farmer, principal_amount=1, duration_months=1,
                                         monthly_profit_percent=1, status='approved', credit_amount=500)
         self.login(self.farmer)
-        self.assertEqual(self.client.get('/finance/credit/').data['available_credit'], 500)
+        self.assertEqual(self.client.get('/finance/summary/').data['available_credit'], 500)
 
     def test_farmer_cannot_use_admin_endpoints(self):
         self.login(self.farmer)
