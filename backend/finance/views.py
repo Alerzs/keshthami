@@ -14,6 +14,7 @@ from rest_framework.views import APIView
 
 from auth_user.permissions import IsAdmin, IsVerified
 
+from . import notifications
 from .models import (
     BankRankCredit, CooperativeCultivationCredit, CreditStatus, Document, Installment, InstallmentStatus,
     InvestmentCredit, Payment, PaymentStatus, ProductCredit, available_credit,
@@ -90,6 +91,7 @@ class PlanCreateView(APIView):
         serializer = serializer_class(data=request.data, context={'request': request})
         serializer.is_valid(raise_exception=True)
         serializer.save(user=request.user)
+        notifications.plan_registered(request.user, kind)
         return Response(serializer.data, status=201)
 
 
@@ -249,7 +251,7 @@ class AdminPlanUpdateView(APIView):
             serializer = serializer_class(plan, data=request.data, partial=True, context={'request': request})
             serializer.is_valid(raise_exception=True)
             data = serializer.validated_data
-            data.pop('missing_documents', None)  # only for the rejection SMS (next step)
+            missing_documents = data.pop('missing_documents', [])  # only for the rejection SMS, not stored
             old, new = plan.status, data.get('status', plan.status)
             if new != old and new not in STEPS[kind].get(old, []):
                 raise ValidationError(f'Status cannot change from {old} to {new}.')
@@ -259,6 +261,11 @@ class AdminPlanUpdateView(APIView):
             # credit can't go below what the user has already spent in the shop
             if 'credit_amount' in data and available_credit(plan.user) < 0:
                 raise ValidationError({'credit_amount': 'Less than what the user has already spent.'})
+            if new != old:  # SMS only on a real decision; sent after the commit
+                if new == CreditStatus.APPROVED:
+                    notifications.plan_approved(plan.user, kind, plan.credit_amount)
+                elif new == CreditStatus.REJECTED:
+                    notifications.plan_rejected(plan.user, kind, missing_documents)
         return Response(serializer.data)
 
 

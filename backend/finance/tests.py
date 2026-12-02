@@ -1,4 +1,5 @@
 import tempfile
+from unittest.mock import patch
 from datetime import date, timedelta
 
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -260,3 +261,47 @@ class FinanceAPITests(TestCase):
     def test_farmer_cannot_use_admin_endpoints(self):
         self.login(self.farmer)
         self.assertEqual(self.client.get('/finance/admin/plans/').status_code, 403)
+
+
+@override_settings(SMS_IR_PLAN_REGISTERED_TEMPLATE_ID=11, SMS_IR_PLAN_APPROVED_TEMPLATE_ID=12,
+                   SMS_IR_PLAN_REJECTED_TEMPLATE_ID=13)
+class PlanSMSTests(TestCase):
+    """SMS.ir is never called for real: send_template is replaced."""
+
+    def setUp(self):
+        self.farmer = User.objects.create(username='09120000001', is_verified=True, first_name='Ali', last_name='Ahmadi')
+        self.admin = User.objects.create(username='09120000002', is_admin=True)
+        self.client = APIClient()
+        self.plan = InvestmentCredit.objects.create(user=self.farmer, principal_amount=1, duration_months=1,
+                                                    monthly_profit_percent=1)
+        self.url = f'/finance/admin/plans/investment/{self.plan.id}/'
+
+    def sent(self, user, method, url, body):
+        """Run one request; return the SMS sent after the commit."""
+        self.client.force_authenticate(user)
+        with patch('finance.notifications.send_template') as send, self.captureOnCommitCallbacks(execute=True):
+            getattr(self.client, method)(url, body, format='json')
+        return [c.args for c in send.call_args_list]
+
+    def test_registered(self):
+        body = {'principal_amount': 1000, 'duration_months': 12, 'monthly_profit_percent': 2}
+        self.assertEqual(self.sent(self.farmer, 'post', '/finance/plans/investment/', body),
+                         [('09120000001', 11, {'NAME': 'Ali Ahmadi', 'PLAN': 'سرمایه‌گذاری'})])
+
+    def test_approved_once(self):
+        body = {'status': 'approved', 'credit_amount': 5000000}
+        self.assertEqual(self.sent(self.admin, 'patch', self.url, body),
+                         [('09120000001', 12, {'NAME': 'Ali Ahmadi', 'PLAN': 'سرمایه‌گذاری', 'CREDIT': '5,000,000'})])
+        self.assertEqual(self.sent(self.admin, 'patch', self.url, body), [])  # no real change, no second SMS
+
+    def test_rejected_with_missing_documents(self):
+        body = {'status': 'rejected', 'missing_documents': ['کارت ملی', 'چک']}
+        self.assertEqual(self.sent(self.admin, 'patch', self.url, body),
+                         [('09120000001', 13, {'NAME': 'Ali Ahmadi', 'PLAN': 'سرمایه‌گذاری', 'DOC': 'کارت ملی، چک'})])
+
+    def test_failed_request_sends_nothing(self):
+        self.assertEqual(self.sent(self.admin, 'patch', self.url, {'status': 'approved'}), [])  # no credit_amount
+
+    @override_settings(SMS_IR_PLAN_REJECTED_TEMPLATE_ID=0)
+    def test_no_template_no_sms(self):
+        self.assertEqual(self.sent(self.admin, 'patch', self.url, {'status': 'rejected'}), [])

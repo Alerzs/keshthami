@@ -152,6 +152,10 @@ SIMPLE_JWT = {
 
 SMS_IR_API_KEY = env('SMS_IR_API_KEY')
 SMS_IR_TEMPLATE_ID = env.int('SMS_IR_TEMPLATE_ID')
+# Finance plan SMS. 0 (not set) = no SMS.
+SMS_IR_PLAN_REGISTERED_TEMPLATE_ID = env.int('SMS_IR_PLAN_REGISTERED_TEMPLATE_ID', default=0)
+SMS_IR_PLAN_APPROVED_TEMPLATE_ID = env.int('SMS_IR_PLAN_APPROVED_TEMPLATE_ID', default=0)
+SMS_IR_PLAN_REJECTED_TEMPLATE_ID = env.int('SMS_IR_PLAN_REJECTED_TEMPLATE_ID', default=0)
 
 # Finnotech (verification app). Empty until the account is issued.
 FINNOTECH_BASE_URL = env('FINNOTECH_BASE_URL', default='https://api.finnotech.ir')
