@@ -13,6 +13,7 @@ urlpatterns = [
     path('auth/', include('auth_user.urls')),
     path('shop/', include('shop.urls')),
     path('finance/', include('finance.urls')),
+    path('verification/', include('verification.urls')),
     path('media/finance/<path:path>', FinanceFileView.as_view(), name='finance-file'),
     path('schema/', SpectacularAPIView.as_view(), name='schema'),
     path('docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),

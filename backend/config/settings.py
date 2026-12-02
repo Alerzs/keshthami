@@ -27,6 +27,7 @@ INSTALLED_APPS = [
     'auth_user',
     'finance',
     'shop',
+    'verification',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -151,6 +152,12 @@ SIMPLE_JWT = {
 
 SMS_IR_API_KEY = env('SMS_IR_API_KEY')
 SMS_IR_TEMPLATE_ID = env.int('SMS_IR_TEMPLATE_ID')
+
+# Finnotech (verification app). Empty until the account is issued.
+FINNOTECH_BASE_URL = env('FINNOTECH_BASE_URL', default='https://api.finnotech.ir')
+FINNOTECH_CLIENT_ID = env('FINNOTECH_CLIENT_ID', default='')
+FINNOTECH_CLIENT_SECRET = env('FINNOTECH_CLIENT_SECRET', default='')
+FINNOTECH_NID = env('FINNOTECH_NID', default='')
 OTP_LENGTH = 5
 OTP_TTL_SECONDS = 120
 OTP_RESEND_SECONDS = 60
