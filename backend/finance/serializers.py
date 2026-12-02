@@ -37,7 +37,10 @@ class DocumentSerializer(serializers.ModelSerializer):
 
 def plan_serializer(model, user_fields, admin_fields, admin=False, extra=None):
     """Serializer for one plan type. Users can't edit status, credit or admin fields."""
-    extra = extra or {}
+    extra = dict(extra or {})  # copy: don't change the shared BANK_EXTRA
+    if admin:  # names of missing documents, sent in the rejection SMS (not stored)
+        extra['missing_documents'] = serializers.ListField(
+            child=serializers.CharField(max_length=100), write_only=True, required=False)
     fields = ['id', 'user', 'status', 'credit_amount', *user_fields, *admin_fields, *extra]
     meta = type('Meta', (), {
         'model': model,

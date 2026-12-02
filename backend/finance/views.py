@@ -27,7 +27,7 @@ PLANS = {
 }
 # allowed status changes: current status -> next statuses
 FIELD_STEPS = {'pending': ['inspected', 'rejected'], 'inspected': ['approved', 'rejected']}
-STEPS = {'investment': {'pending': ['approved']}, 'bank': {'pending': ['approved']},
+STEPS = {'investment': {'pending': ['approved', 'rejected']}, 'bank': {'pending': ['approved', 'rejected']},
          'cooperative': FIELD_STEPS, 'product': FIELD_STEPS}
 BANK_EXTRA = {'documents': DocumentSerializer(many=True, read_only=True)}
 
@@ -85,13 +85,65 @@ class PlanCreateView(APIView):
         return Response(serializer.data, status=201)
 
 
+def my_pending_plan(model, pk, user):
+    """The user's own plan, locked until the transaction ends; only while it is pending.
+
+    Call inside transaction.atomic(). The lock stops an admin decision from
+    happening between this check and the save.
+    """
+    plan = get_object_or_404(model.objects.select_for_update(), pk=pk, user=user)
+    if plan.status != CreditStatus.PENDING:
+        raise ValidationError('Only a pending plan can be changed.')
+    return plan
+
+
+class PlanUpdateView(APIView):
+    """PATCH /plans/<kind>/<id>/: the farmer edits their own plan, only while it is pending."""
+    permission_classes = [IsVerified]
+
+    @extend_schema(request=any_plan('Plan'), responses={200: any_plan('Plan')})
+    def patch(self, request, kind, pk):
+        model, serializer_class = get_plan(kind)
+        with transaction.atomic():
+            plan = my_pending_plan(model, pk, request.user)
+            serializer = serializer_class(plan, data=request.data, partial=True, context={'request': request})
+            serializer.is_valid(raise_exception=True)
+            serializer.save()
+        return Response(serializer.data)
+
+
 class DocumentCreateView(generics.CreateAPIView):
     permission_classes = [IsVerified]
     serializer_class = DocumentSerializer
 
     def perform_create(self, serializer):
-        plan = get_object_or_404(BankRankCredit, pk=self.kwargs['pk'], user=self.request.user)
-        serializer.save(bank_rank_credit=plan)
+        with transaction.atomic():
+            plan = my_pending_plan(BankRankCredit, self.kwargs['pk'], self.request.user)
+            serializer.save(bank_rank_credit=plan)
+
+
+class DocumentDetailView(APIView):
+    """PATCH/DELETE /plans/bank/<id>/documents/<doc_id>/: change or remove a document while the plan is pending."""
+    permission_classes = [IsVerified]
+
+    def pending_document(self, request, pk, doc_id):
+        plan = my_pending_plan(BankRankCredit, pk, request.user)
+        return get_object_or_404(Document, pk=doc_id, bank_rank_credit=plan)
+
+    @extend_schema(request=DocumentSerializer, responses={200: DocumentSerializer})
+    def patch(self, request, pk, doc_id):
+        with transaction.atomic():
+            document = self.pending_document(request, pk, doc_id)
+            serializer = DocumentSerializer(document, data=request.data, partial=True, context={'request': request})
+            serializer.is_valid(raise_exception=True)
+            serializer.save()
+        return Response(serializer.data)
+
+    @extend_schema(responses={204: None})
+    def delete(self, request, pk, doc_id):
+        with transaction.atomic():
+            self.pending_document(request, pk, doc_id).delete()
+        return Response(status=204)
 
 
 def payments_of(**filters):
@@ -172,16 +224,17 @@ class AdminPlanUpdateView(APIView):
     @extend_schema(request=any_plan('AdminPlan', admin=True), responses={200: any_plan('AdminPlan', admin=True)})
     def patch(self, request, kind, pk):
         model, serializer_class = get_plan(kind, admin=True)
-        plan = get_object_or_404(model, pk=pk)
-        serializer = serializer_class(plan, data=request.data, partial=True, context={'request': request})
-        serializer.is_valid(raise_exception=True)
-        data = serializer.validated_data
-        old, new = plan.status, data.get('status', plan.status)
-        if new != old and new not in STEPS[kind].get(old, []):
-            raise ValidationError(f'Status cannot change from {old} to {new}.')
-        if new == CreditStatus.APPROVED and not data.get('credit_amount', plan.credit_amount):
-            raise ValidationError('To approve, send credit_amount.')
-        with transaction.atomic():
+        with transaction.atomic():  # same lock as the farmer's edit
+            plan = get_object_or_404(model.objects.select_for_update(), pk=pk)
+            serializer = serializer_class(plan, data=request.data, partial=True, context={'request': request})
+            serializer.is_valid(raise_exception=True)
+            data = serializer.validated_data
+            data.pop('missing_documents', None)  # only for the rejection SMS (next step)
+            old, new = plan.status, data.get('status', plan.status)
+            if new != old and new not in STEPS[kind].get(old, []):
+                raise ValidationError(f'Status cannot change from {old} to {new}.')
+            if new == CreditStatus.APPROVED and not data.get('credit_amount', plan.credit_amount):
+                raise ValidationError('To approve, send credit_amount.')
             serializer.save()
             # credit can't go below what the user has already spent in the shop
             if 'credit_amount' in data and available_credit(plan.user) < 0:

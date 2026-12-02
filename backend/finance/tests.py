@@ -9,7 +9,7 @@ from auth_user.models import User
 
 from shop.models import Transaction
 
-from .models import BankRankCredit, CooperativeCultivationCredit, InvestmentCredit, Payment, available_credit
+from .models import BankRankCredit, CooperativeCultivationCredit, Document, InvestmentCredit, Payment, available_credit
 
 
 class FinanceAPITests(TestCase):
@@ -62,6 +62,60 @@ class FinanceAPITests(TestCase):
         self.login(self.admin)
         url = f'/finance/admin/plans/investment/{InvestmentCredit.objects.get().id}/'
         self.assertEqual(self.client.patch(url, {'credit_amount': -100}, format='json').status_code, 400)
+
+    def test_farmer_edits_own_plan_only_while_pending(self):
+        self.create_investment()
+        plan = InvestmentCredit.objects.get()
+        url = f'/finance/plans/investment/{plan.id}/'
+        r = self.client.patch(url, {'duration_months': 24, 'status': 'approved'}, format='json')
+        self.assertEqual((r.status_code, r.data['duration_months'], r.data['status']), (200, 24, 'pending'))
+        self.assertEqual(self.client.put(url, {}, format='json').status_code, 405)  # only PATCH
+        self.login(User.objects.create(username='09120000003', is_verified=True))
+        self.assertEqual(self.client.patch(url, {'duration_months': 1}, format='json').status_code, 404)  # not mine
+        InvestmentCredit.objects.filter(pk=plan.pk).update(status='approved', credit_amount=100)
+        self.login(self.farmer)
+        self.assertEqual(self.client.patch(url, {'duration_months': 1}, format='json').status_code, 400)  # approved
+
+    def test_bank_and_investment_can_be_rejected_with_missing_documents(self):
+        plan = BankRankCredit.objects.create(user=self.farmer, bank_rank='A')
+        self.login(self.admin)
+        url = f'/finance/admin/plans/bank/{plan.id}/'
+        body = {'status': 'rejected', 'missing_documents': ['national ID card', 'cheque']}
+        r = self.client.patch(url, body, format='json')
+        self.assertEqual((r.status_code, r.data['status']), (200, 'rejected'))
+        self.assertNotIn('missing_documents', r.data)  # not stored, not returned
+        self.assertEqual(self.client.patch(url, {'status': 'approved', 'credit_amount': 1}, format='json').status_code, 400)
+        bad = {'status': 'rejected', 'missing_documents': 'not a list'}
+        inv = InvestmentCredit.objects.create(user=self.farmer, principal_amount=1, duration_months=1, monthly_profit_percent=1)
+        self.assertEqual(self.client.patch(f'/finance/admin/plans/investment/{inv.id}/', bad, format='json').status_code, 400)
+
+    @override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+    def test_farmer_edits_and_deletes_documents_while_pending(self):
+        plan = BankRankCredit.objects.create(user=self.farmer, bank_rank='A')
+        doc = Document.objects.create(bank_rank_credit=plan, document_type='cheque', document_number='1')
+        url = f'/finance/plans/bank/{plan.id}/documents/{doc.id}/'
+        self.login(User.objects.create(username='09120000003', is_verified=True))
+        self.assertEqual(self.client.delete(url).status_code, 404)  # not mine
+        self.login(self.farmer)
+        r = self.client.patch(url, {'document_number': '2', 'file': SimpleUploadedFile('d.pdf', b'pdf')})
+        self.assertEqual((r.status_code, r.data['document_number']), (200, '2'))
+        self.assertEqual(self.client.patch(url, {'document_type': 'property_deed'}).data['document_type'], 'property_deed')
+        self.assertEqual(self.client.put(url, {}).status_code, 405)  # only PATCH
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assertFalse(Document.objects.exists())
+        doc = Document.objects.create(bank_rank_credit=plan, document_type='cheque')
+        BankRankCredit.objects.filter(pk=plan.pk).update(status='approved', credit_amount=10)
+        url = f'/finance/plans/bank/{plan.id}/documents/{doc.id}/'
+        self.assertEqual(self.client.patch(url, {'document_number': '3'}).status_code, 400)  # decided
+        self.assertEqual(self.client.delete(url).status_code, 400)
+
+    @override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+    def test_documents_only_while_pending(self):
+        plan = BankRankCredit.objects.create(user=self.farmer, bank_rank='A', status='approved', credit_amount=10)
+        self.login(self.farmer)
+        r = self.client.post(f'/finance/plans/bank/{plan.id}/documents/',
+                             {'document_type': 'cheque', 'file': SimpleUploadedFile('c.jpg', b'img')})
+        self.assertEqual(r.status_code, 400)
 
     def test_unverified_user_is_blocked(self):
         self.farmer.is_verified = False
