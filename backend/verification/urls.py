@@ -3,5 +3,5 @@ from django.urls import path
 from . import views
 
 urlpatterns = [
-    path('postal-code/', views.PostalAddressView.as_view(), name='postal-address'),
+    path('identity/', views.IdentityView.as_view(), name='identity'),
 ]

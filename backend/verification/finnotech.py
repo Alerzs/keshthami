@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 SHAHKAR_SCOPE = 'facility:shahkar:get'
 IDENTITY_SCOPE = 'kyc:identification-inquiry:get'
 POSTAL_SCOPE = 'ecity:cc-postal-code-inquiry:get'
+MACNA_SCOPE = 'credit:macna-inquiry:get'
 
 
 class FinnotechError(Exception):
@@ -102,3 +103,13 @@ def postal_address(postal_code):
     """Address of a postal code, or None if not found."""
     result = _get(POSTAL_SCOPE, 'ecity/v2/clients/{client_id}/postalCode', postalCode=postal_code)
     return (result or {}).get('address') or None
+
+
+def macna_inquiry(national_code):
+    """MACNA record of a national code, or None if not found.
+
+    A dict with 'remain' ({'iran': ..., 'bank': ...}) and 'history' (cards: bank, state, dates).
+    Saved on the user at identity verification (financial rank).
+    """
+    result = _get(MACNA_SCOPE, 'credit/v2/clients/{client_id}/macnaInquiry', nationalCode=national_code)
+    return result[0] if result else None

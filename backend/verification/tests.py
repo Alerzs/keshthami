@@ -1,3 +1,4 @@
+from datetime import date
 from unittest.mock import patch
 
 from django.core.cache import cache
@@ -39,6 +40,14 @@ class FinnotechTests(TestCase):
         scopes = [c.kwargs['body']['scopes'] for c in call.call_args_list if c.kwargs.get('method') == 'POST']
         self.assertEqual(scopes, [finnotech.IDENTITY_SCOPE, finnotech.POSTAL_SCOPE])
 
+    def test_macna(self):
+        record = {'remain': {'iran': 100, 'bank': 200}, 'history': []}
+        with patch.object(finnotech, '_call', side_effect=[TOKEN, done([record]), done([])]) as call:
+            self.assertEqual(finnotech.macna_inquiry('0012345679'), record)
+            self.assertIsNone(finnotech.macna_inquiry('0012345679'))  # no record
+        self.assertIn('/credit/v2/clients/keshthami/macnaInquiry?nationalCode=0012345679', call.call_args_list[1].args[0])
+        self.assertEqual(call.call_args_list[0].kwargs['body']['scopes'], finnotech.MACNA_SCOPE)
+
     def test_wrong_data_is_none_not_an_error(self):
         with patch.object(finnotech, '_call', side_effect=[TOKEN, (404, {}), TOKEN, (400, {})]):
             self.assertIsNone(finnotech.legal_name('0012345678', '1370/01/01'))
@@ -53,32 +62,76 @@ class FinnotechTests(TestCase):
                 finnotech.postal_address('1234567890')
 
 
-@override_settings(FINNOTECH_BASE_URL='https://fake', FINNOTECH_CLIENT_ID='keshthami')
-class PostalAddressAPITests(TestCase):
-    url = '/verification/postal-code/'
+MACNA = {'remain': {'iran': 100, 'bank': 200}, 'history': []}
+
+
+class IdentityAPITests(TestCase):
+    url = '/verification/identity/'
+    body = {'national_code': '۰۰۱۲۳۴۵۶۷۹', 'postal_code': '1234567890', 'birth_date': '۱۳۷۳/۰۱/۲۵'}
 
     def setUp(self):
-        cache.clear()
+        self.user = User.objects.create(username='09120000001')
         self.client = APIClient()
-        self.client.force_authenticate(User.objects.create(username='09120000001'))
+        self.client.force_authenticate(self.user)
 
-    def test_address_is_returned(self):
-        with patch.object(finnotech, 'postal_address', return_value='Tehran, Azadi St.'):
-            r = self.client.get(self.url, {'postal_code': '1234567890'})
-        self.assertEqual((r.status_code, r.data['address']), (200, 'Tehran, Azadi St.'))
+    def post(self, shahkar=True, name=('Ali', 'Ahmadi'), address='Tehran, Azadi St.', macna=MACNA, body=None):
+        with patch.object(finnotech, 'shahkar_matches', return_value=shahkar) as shahkar_call, \
+                patch.object(finnotech, 'legal_name', return_value=name) as name_call, \
+                patch.object(finnotech, 'postal_address', return_value=address), \
+                patch.object(finnotech, 'macna_inquiry', return_value=macna):
+            r = self.client.post(self.url, body or self.body, format='json')
+        self.calls = shahkar_call, name_call
+        return r
 
-    def test_persian_digits_are_accepted(self):
-        with patch.object(finnotech, 'postal_address', return_value='Tehran') as lookup:
-            r = self.client.get(self.url, {'postal_code': '۱۲۳۴۵۶۷۸۹۰'})
-        self.assertEqual((r.status_code, r.data['postal_code']), (200, '1234567890'))
-        lookup.assert_called_once_with('1234567890')
+    def assert_unchanged(self):
+        self.user.refresh_from_db()
+        self.assertEqual((self.user.is_verified, self.user.national_code, self.user.birth_date), (False, None, None))
 
-    def test_errors(self):
-        self.assertEqual(self.client.get(self.url, {'postal_code': '123'}).status_code, 400)
-        with patch.object(finnotech, 'postal_address', return_value=None):
-            self.assertEqual(self.client.get(self.url, {'postal_code': '0000000000'}).status_code, 404)
-        with patch.object(finnotech, 'postal_address', side_effect=finnotech.FinnotechError):
-            self.assertEqual(self.client.get(self.url, {'postal_code': '1234567890'}).status_code, 503)
+    def test_success_saves_everything(self):
+        r = self.post()
+        self.assertEqual((r.status_code, r.data['is_verified']), (200, True))
+        self.calls[0].assert_called_once_with('09120000001', '0012345679')  # the account's own mobile
+        self.calls[1].assert_called_once_with('0012345679', '1373/01/25')  # Jalali for Finnotech
+        self.user.refresh_from_db()
+        u = self.user
+        self.assertEqual((u.national_code, u.postal_code, u.first_name, u.last_name, u.address),
+                         ('0012345679', '1234567890', 'Ali', 'Ahmadi', 'Tehran, Azadi St.'))
+        self.assertEqual(u.birth_date, date(1994, 4, 14))  # stored in Gregorian
+        self.assertIsNotNone(u.verified_at)
+        self.assertEqual((u.macna, r.data['macna']), (MACNA, MACNA))
+
+    def test_no_macna_record_still_verifies(self):
+        r = self.post(macna=None)
+        self.assertEqual((r.status_code, r.data['is_verified'], r.data['macna']), (200, True, None))
+
+    def test_failed_checks_save_nothing(self):
+        for kwargs in ({'shahkar': False}, {'name': None}, {'address': None}):
+            self.assertEqual(self.post(**kwargs).status_code, 400, kwargs)
+            self.assert_unchanged()
+
+    def test_provider_failure_is_503(self):
+        with patch.object(finnotech, 'shahkar_matches', side_effect=finnotech.FinnotechError):
+            self.assertEqual(self.client.post(self.url, self.body, format='json').status_code, 503)
+        self.assert_unchanged()
+
+    def test_bad_input(self):
+        for field, value in (('national_code', '0012345678'), ('postal_code', '123'), ('birth_date', '1373-01-25'),
+                             ('birth_date', '1373/13/01')):
+            r = self.post(body={**self.body, field: value})
+            self.assertEqual(r.status_code, 400, value)
+            self.assertIn(field, r.data)
+
+    def test_national_code_of_another_account(self):
+        User.objects.create(username='09120000002', national_code='0012345679')
+        self.assertEqual(self.post().status_code, 400)
+        self.assert_unchanged()
+
+    def test_already_verified(self):
+        self.user.is_verified = True
+        self.user.save()
+        with patch.object(finnotech, 'shahkar_matches') as shahkar:
+            self.assertEqual(self.client.post(self.url, self.body, format='json').status_code, 400)
+        shahkar.assert_not_called()  # no paid call
 
     def test_login_required(self):
-        self.assertEqual(APIClient().get(self.url, {'postal_code': '1234567890'}).status_code, 401)
+        self.assertEqual(APIClient().post(self.url, self.body, format='json').status_code, 401)

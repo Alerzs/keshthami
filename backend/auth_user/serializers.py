@@ -43,6 +43,7 @@ class UserSerializer(serializers.ModelSerializer):
             'birth_date',
             'is_verified',
             'verified_at',
+            'macna',
             'has_password',
         ]
         read_only_fields = fields
