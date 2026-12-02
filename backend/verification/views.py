@@ -2,6 +2,7 @@ from django.db import transaction
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework.response import Response
+from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 from auth_user.models import User
@@ -11,12 +12,17 @@ from . import finnotech
 from .serializers import IdentitySerializer
 
 
+class IdentityThrottle(UserRateThrottle):
+    rate = '10/day'  # every attempt costs paid Finnotech calls
+
+
 class IdentityView(APIView):
     """POST /verification/identity/: check the user's identity with Finnotech and mark the account verified.
 
     Nothing is saved unless every check passes. The financial record (MACNA) is saved
     with it; having no record does not stop verification.
     """
+    throttle_classes = [IdentityThrottle]
 
     @extend_schema(summary='Verify identity (Shahkar, legal name, postal address, MACNA) and mark the account verified.',
                    request=IdentitySerializer, responses={200: UserSerializer})

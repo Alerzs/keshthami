@@ -70,6 +70,7 @@ class IdentityAPITests(TestCase):
     body = {'national_code': '۰۰۱۲۳۴۵۶۷۹', 'postal_code': '1234567890', 'birth_date': '۱۳۷۳/۰۱/۲۵'}
 
     def setUp(self):
+        cache.clear()  # throttle counts live in the cache
         self.user = User.objects.create(username='09120000001')
         self.client = APIClient()
         self.client.force_authenticate(self.user)
@@ -132,6 +133,12 @@ class IdentityAPITests(TestCase):
         with patch.object(finnotech, 'shahkar_matches') as shahkar:
             self.assertEqual(self.client.post(self.url, self.body, format='json').status_code, 400)
         shahkar.assert_not_called()  # no paid call
+
+    def test_attempts_are_limited(self):
+        for _ in range(10):
+            self.post(shahkar=False)
+        self.assertEqual(self.post().status_code, 429)
+        self.assert_unchanged()
 
     def test_login_required(self):
         self.assertEqual(APIClient().post(self.url, self.body, format='json').status_code, 401)

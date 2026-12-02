@@ -11,7 +11,7 @@ account is issued. Every function either returns an answer or raises FinnotechEr
 import base64
 import json
 import logging
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -44,7 +44,7 @@ def _call(url, method='GET', headers=None, body=None):
             return exc.code, json.loads(exc.read() or b'{}')
         except json.JSONDecodeError:
             return exc.code, {}
-    except (URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # network errors (URLError, timeout, reset) or a non-JSON answer
         logger.warning('Finnotech is unavailable: %s', exc)
         raise FinnotechError('Finnotech is unavailable.') from exc
 
@@ -112,4 +112,4 @@ def macna_inquiry(national_code):
     Saved on the user at identity verification (financial rank).
     """
     result = _get(MACNA_SCOPE, 'credit/v2/clients/{client_id}/macnaInquiry', nationalCode=national_code)
-    return result[0] if result else None
+    return result[0] if isinstance(result, list) and result else None

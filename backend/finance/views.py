@@ -22,7 +22,8 @@ from .models import (
 from .serializers import DocumentSerializer, InstallmentSerializer, PaymentSerializer, plan_serializer
 
 PLANS = {
-    'investment': (InvestmentCredit, ['principal_amount', 'duration_months', 'monthly_profit_percent'], ['investment_start_date']),
+    'investment': (InvestmentCredit, ['principal_amount', 'duration_months', 'monthly_profit_percent',
+                                    'birth_certificate_image', 'national_id_card_image'], ['investment_start_date']),
     'cooperative': (CooperativeCultivationCredit, ['crop_name', 'land_address', 'land_area', 'harvest_share_percent'], ['agronomist']),
     'product': (ProductCredit, ['crop_name', 'land_address', 'land_area', 'quantity', 'unit'], ['agronomist']),
     'bank': (BankRankCredit, ['bank_rank', 'birth_certificate_image', 'national_id_card_image'], []),
@@ -48,9 +49,9 @@ def plans_of(request, queryset_filter, admin=False):
     data = {}
     for kind in PLANS:
         model, serializer = get_plan(kind, admin)
-        plans = model.objects.filter(**queryset_filter)
+        plans = model.objects.filter(**queryset_filter).order_by('-id')
         if kind == 'bank':
-            plans = plans.prefetch_related('documents') 
+            plans = plans.prefetch_related('documents')
         data[kind] = serializer(plans, many=True, context={'request': request}).data
     return data
 
@@ -182,6 +183,8 @@ class MySummaryView(APIView):
 
 # files a user may download: (model, file field, path to the owner)
 PRIVATE_FILES = [
+    (InvestmentCredit, 'birth_certificate_image', 'user'),
+    (InvestmentCredit, 'national_id_card_image', 'user'),
     (BankRankCredit, 'birth_certificate_image', 'user'),
     (BankRankCredit, 'national_id_card_image', 'user'),
     (Document, 'file', 'bank_rank_credit__user'),
@@ -296,7 +299,10 @@ class AdminInstallmentUpdateView(generics.UpdateAPIView):
     queryset = Installment.objects.all()
     http_method_names = ['patch']
 
+    @transaction.atomic
     def perform_update(self, serializer):
-        payment_id = serializer.save().payment_id
+        payment_id = serializer.instance.payment_id
+        Payment.objects.select_for_update().get(pk=payment_id)  # one update per payment at a time
+        serializer.save()
         all_paid = not Installment.objects.filter(payment_id=payment_id).exclude(status=InstallmentStatus.PAID).exists()
         Payment.objects.filter(pk=payment_id).update(status=PaymentStatus.COMPLETED if all_paid else PaymentStatus.ACTIVE)

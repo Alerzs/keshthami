@@ -4,7 +4,7 @@ from django.core.validators import FileExtensionValidator
 from django.utils import timezone
 from rest_framework import serializers
 
-from .models import Document, Installment, Payment
+from .models import Document, Installment, InstallmentStatus, Payment
 
 
 def max_5mb(file):
@@ -58,10 +58,15 @@ class InstallmentSerializer(serializers.ModelSerializer):
         fields = ['id', 'payment', 'amount', 'due_date', 'status']
         read_only_fields = ['payment', 'amount', 'due_date']
 
+    def validate_status(self, value):
+        if value == InstallmentStatus.OVERDUE:
+            raise serializers.ValidationError('Overdue is computed automatically. Send paid or unpaid.')
+        return value
+
     def to_representation(self, obj):
         data = super().to_representation(obj)
-        if obj.status == 'unpaid' and obj.due_date < timezone.localdate():
-            data['status'] = 'overdue'  # computed on read, not stored
+        if obj.status == InstallmentStatus.UNPAID and obj.due_date < timezone.localdate():
+            data['status'] = InstallmentStatus.OVERDUE  # computed on read, not stored
         return data
 
 
@@ -77,7 +82,7 @@ class PaymentSerializer(serializers.ModelSerializer):
                   'installment_count', 'status', 'items', 'installments']
 
     def get_paid(self, obj) -> Decimal:
-        return sum(i.amount for i in obj.installments.all() if i.status == 'paid')
+        return sum(i.amount for i in obj.installments.all() if i.status == InstallmentStatus.PAID)
 
     def get_remaining(self, obj) -> Decimal:
         return obj.total_credit_amount - self.get_paid(obj)

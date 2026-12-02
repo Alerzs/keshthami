@@ -202,9 +202,6 @@ class Payment(models.Model):
                 self.create_installments()
 
     def create_installments(self):
-        if self.installments.exists():
-            return
-
         count = self.installment_count
         base_amount = self.total_credit_amount // count
         remainder = self.total_credit_amount - base_amount * count

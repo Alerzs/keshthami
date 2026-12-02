@@ -203,6 +203,8 @@ class FinanceAPITests(TestCase):
         r = self.client.patch(f'/finance/admin/installments/{r.data["results"][0]["id"]}/', {'status': 'paid'}, format='json')
         self.assertEqual(r.data['status'], 'paid')
         self.assertEqual(self.client.get('/finance/admin/payments/').data['count'], 1)
+        r = self.client.patch(f'/finance/admin/installments/{r.data["id"]}/', {'status': 'overdue'}, format='json')
+        self.assertEqual(r.status_code, 400)  # overdue is computed, not set
 
     def test_summary_shows_purchases_paid_and_remaining(self):
         self.create_payment()
@@ -230,6 +232,14 @@ class FinanceAPITests(TestCase):
         self.assertEqual(self.client.get(link).status_code, 200)  # admin
         self.login(User.objects.create(username='09120000003', is_verified=True))
         self.assertEqual(self.client.get(link).status_code, 404)  # someone else
+
+    @override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+    def test_investment_files_can_be_downloaded(self):
+        self.login(self.farmer)
+        body = {'principal_amount': 1000, 'duration_months': 12, 'monthly_profit_percent': 2,
+                'national_id_card_image': SimpleUploadedFile('id.jpg', b'img')}
+        link = self.client.post('/finance/plans/investment/', body).data['national_id_card_image']
+        self.assertEqual(self.client.get(link.replace('http://testserver', '')).status_code, 200)
 
     def test_payment_completes_when_all_installments_paid(self):
         self.create_payment()
