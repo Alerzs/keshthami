@@ -4,7 +4,8 @@ from django.core.files.storage import default_storage
 from django.db import transaction
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
-from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema, inline_serializer
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiResponse, PolymorphicProxySerializer, extend_schema, inline_serializer
 from rest_framework import generics, serializers
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.pagination import PageNumberPagination
@@ -68,7 +69,10 @@ def plans_by_kind(name, admin=False):
 class MyPlansView(APIView):
     permission_classes = [IsVerified]
 
-    @extend_schema(responses={200: plans_by_kind('MyPlans')})
+    @extend_schema(
+        summary='List the signed-in user credit plans, grouped by type.',
+        responses={200: plans_by_kind('MyPlans')},
+    )
     def get(self, request):
         return Response(plans_of(request, {'user': request.user}))
 
@@ -76,7 +80,11 @@ class MyPlansView(APIView):
 class PlanCreateView(APIView):
     permission_classes = [IsVerified]
 
-    @extend_schema(request=any_plan('Plan'), responses={201: any_plan('Plan')})
+    @extend_schema(
+        summary='Submit a credit plan. Kind is investment, cooperative, product, or bank.',
+        request=any_plan('Plan'),
+        responses={201: any_plan('Plan')},
+    )
     def post(self, request, kind):
         _, serializer_class = get_plan(kind)
         serializer = serializer_class(data=request.data, context={'request': request})
@@ -112,6 +120,7 @@ class PlanUpdateView(APIView):
         return Response(serializer.data)
 
 
+@extend_schema(summary='Attach a collateral document to one of your bank-rank plans.')
 class DocumentCreateView(generics.CreateAPIView):
     permission_classes = [IsVerified]
     serializer_class = DocumentSerializer
@@ -177,10 +186,15 @@ PRIVATE_FILES = [
 ]
 
 
-@extend_schema(exclude=True)
 class FinanceFileView(APIView):
-    """Upload the finance file (ID card...) only to owner or an admin"""
-
+    @extend_schema(
+        summary='Download a private finance file.',
+        description='Access is limited to the owner of the file or an account with `is_admin=True`.',
+        responses={
+            (200, 'application/pdf', 'image/jpeg', 'image/png', 'application/octet-stream'): OpenApiTypes.BINARY,
+            404: OpenApiResponse(description='The file does not exist or is unavailable to this account.'),
+        },
+    )
     def get(self, request, path):
         name = f'finance/{path}'
         for model, field, owner in PRIVATE_FILES:
@@ -210,10 +224,12 @@ def user_filter(request, field='user_id'):
 
 
 class AdminPlansView(APIView):
-    """all plans"""
     permission_classes = [IsAdmin]
 
-    @extend_schema(responses={200: plans_by_kind('AdminPlans', admin=True)})
+    @extend_schema(
+        summary='List all credit plans, optionally filtered by user id.',
+        responses={200: plans_by_kind('AdminPlans', admin=True)},
+    )
     def get(self, request):
         return Response(plans_of(request, user_filter(request), admin=True))
 
@@ -221,7 +237,11 @@ class AdminPlansView(APIView):
 class AdminPlanUpdateView(APIView):
     permission_classes = [IsAdmin]
 
-    @extend_schema(request=any_plan('AdminPlan', admin=True), responses={200: any_plan('AdminPlan', admin=True)})
+    @extend_schema(
+        summary='Update a credit plan status, amount, or review fields.',
+        request=any_plan('AdminPlan', admin=True),
+        responses={200: any_plan('AdminPlan', admin=True)},
+    )
     def patch(self, request, kind, pk):
         model, serializer_class = get_plan(kind, admin=True)
         with transaction.atomic():  # same lock as the farmer's edit
@@ -242,8 +262,8 @@ class AdminPlanUpdateView(APIView):
         return Response(serializer.data)
 
 
+@extend_schema(summary='List payments and installments, optionally filtered by user id.')
 class AdminPaymentListView(generics.ListAPIView):
-    """payments with installments"""
     permission_classes = [IsAdmin]
     serializer_class = PaymentSerializer
     pagination_class = AdminPage
@@ -252,6 +272,7 @@ class AdminPaymentListView(generics.ListAPIView):
         return payments_of(**user_filter(self.request)).order_by('-id')
 
 
+@extend_schema(summary='List installments, optionally filtered by user id.')
 class AdminInstallmentListView(generics.ListAPIView):
     permission_classes = [IsAdmin]
     serializer_class = InstallmentSerializer
@@ -261,6 +282,7 @@ class AdminInstallmentListView(generics.ListAPIView):
         return Installment.objects.filter(**user_filter(self.request, 'payment__user_id')).order_by('due_date', 'id')
 
 
+@extend_schema(summary='Mark an installment paid or unpaid.')
 class AdminInstallmentUpdateView(generics.UpdateAPIView):
     permission_classes = [IsAdmin]
     serializer_class = InstallmentSerializer

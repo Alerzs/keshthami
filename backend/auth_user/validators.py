@@ -23,6 +23,13 @@ def normalize_phone(value):
     return phone
 
 
+def normalize_postal_code(value):
+    code = normalize_digits(value)
+    if not re.fullmatch(r'[0-9]{10}', code):
+        raise ValidationError(_('Enter a valid 10-digit postal code.'))
+    return code
+
+
 def validate_national_code(value):
     if value in (None, ''):
         return

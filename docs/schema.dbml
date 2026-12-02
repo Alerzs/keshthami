@@ -10,16 +10,20 @@ Table auth_user_user {
   last_login timestamptz [null]
   is_superuser boolean [not null, note: 'Django defaults to false.']
   email varchar(254) [not null]
-  is_staff boolean [not null, note: 'Django defaults to false.']
+  is_staff boolean [not null, note: 'Required for Django Admin access. Django defaults to false.']
   is_active boolean [not null, note: 'Django defaults to true.']
   date_joined timestamptz [not null, note: 'Django defaults to timezone.now.']
-  username varchar(11) [not null, unique, note: 'Mobile phone number.']
+  username varchar(11) [not null, unique, note: 'Mobile phone number used as the username for Django Admin and as the identifier for site OTP login.']
   first_name varchar(150) [not null]
   last_name varchar(150) [not null]
   national_code varchar(10) [null, unique]
-  password varchar(128) [not null]
-  is_admin boolean [not null, note: 'Django defaults to false.']
+  postal_code varchar(10) [null, note: 'Django normalizes to 10 ASCII digits and preserves leading zeroes. Users can share a postal code.']
+  address text [not null, note: 'An empty string is allowed.']
+  birth_date date [null]
+  password varchar(128) [not null, note: 'Inherited from Django AbstractUser. Stores a password hash or an unusable-password marker. Django Admin uses the stored hash for password sign-in.']
+  is_admin boolean [not null, note: 'Required by the IsAdmin permission on administrative APIs. Django defaults to false.']
   is_verified boolean [not null, note: 'Django defaults to false.']
+  verified_at timestamptz [null, note: 'Timestamp of successful identity verification.']
 
   indexes {
     username [name: 'auth_user_user_username_8b855c22_like', note: 'Uses the PostgreSQL varchar_pattern_ops operator class.']
@@ -29,29 +33,32 @@ Table auth_user_user {
 
 Table auth_user_otp {
   id bigint [pk, not null, increment]
+  user_id bigint [null, note: 'Required for phone_change challenges. Login challenges have no linked user.']
   phone_number varchar(11) [not null]
   code varchar(256) [not null, note: 'Hashed OTP.']
-  purpose varchar(20) [not null, note: 'Django allows login, password_set.']
+  purpose varchar(20) [not null, note: 'Django allows login and phone_change.']
   attempts smallint [not null, note: 'Django defaults to 0.']
   created_at timestamptz [not null, note: 'Set by Django when the record is created.']
   expires_at timestamptz [not null]
 
   indexes {
     (phone_number, purpose) [name: 'auth_user_o_phone_n_819aeb_idx']
+    user_id [name: 'auth_user_otp_user_id_cbc8425b']
   }
 
   checks {
     `attempts >= 0`
+    `purpose <> 'phone_change' OR user_id IS NOT NULL` [name: 'otp_phone_change_requires_user']
   }
 
-  Note: 'OTP records are keyed by phone number and can exist before a user is registered.'
+  Note: 'A phone change challenge is bound to the requesting user and the new mobile number.'
 }
 
 // Credit and repayments
 
 Table finance_investmentcredit {
   id bigint [pk, not null, increment]
-  status varchar(16) [not null, note: 'Django allows pending, approved. Django defaults to pending.']
+  status varchar(16) [not null, note: 'Django choices are pending, inspected, approved, and rejected. Django defaults to pending.']
   credit_amount numeric(14,0) [null]
   principal_amount numeric(14,0) [not null]
   duration_months smallint [not null]
@@ -72,7 +79,7 @@ Table finance_investmentcredit {
 
 Table finance_cooperativecultivationcredit {
   id bigint [pk, not null, increment]
-  status varchar(16) [not null, note: 'Django allows pending, approved. Django defaults to pending.']
+  status varchar(16) [not null, note: 'Django choices are pending, inspected, approved, and rejected. Django defaults to pending.']
   credit_amount numeric(14,0) [null]
   crop_name varchar(150) [not null]
   harvest_share_percent numeric(5,2) [null]
@@ -89,7 +96,7 @@ Table finance_cooperativecultivationcredit {
 
 Table finance_productcredit {
   id bigint [pk, not null, increment]
-  status varchar(16) [not null, note: 'Django allows pending, approved. Django defaults to pending.']
+  status varchar(16) [not null, note: 'Django choices are pending, inspected, approved, and rejected. Django defaults to pending.']
   credit_amount numeric(14,0) [null]
   crop_name varchar(150) [not null]
   quantity numeric(12,3) [null]
@@ -107,7 +114,7 @@ Table finance_productcredit {
 
 Table finance_bankrankcredit {
   id bigint [pk, not null, increment]
-  status varchar(16) [not null, note: 'Django allows pending, approved. Django defaults to pending.']
+  status varchar(16) [not null, note: 'Django choices are pending, inspected, approved, and rejected. Django defaults to pending.']
   credit_amount numeric(14,0) [null]
   bank_rank varchar(32) [not null]
   user_id bigint [not null]
@@ -207,6 +214,7 @@ Table shop_transaction {
   Note: 'One record per completed shop checkout. The payment links this purchase to its buyer, financed amount, and installments.'
 }
 
+Ref auth_user_otp_user_id_cbc8425b_fk_auth_user_user_id: auth_user_otp.user_id > auth_user_user.id [note: 'Django uses CASCADE for on_delete.']
 Ref finance_bankrankcredit_user_id_90b2c413_fk_auth_user_user_id: finance_bankrankcredit.user_id > auth_user_user.id [note: 'Django uses PROTECT for on_delete.']
 Ref finance_cooperativec_agronomist_id_6298eaad_fk_auth_user: finance_cooperativecultivationcredit.agronomist_id > auth_user_user.id [note: 'Django uses PROTECT for on_delete.']
 Ref finance_cooperativec_user_id_39f9d51d_fk_auth_user: finance_cooperativecultivationcredit.user_id > auth_user_user.id [note: 'Django uses PROTECT for on_delete.']
