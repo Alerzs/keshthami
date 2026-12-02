@@ -15,12 +15,15 @@ class SMSError(Exception):
 
 
 def send_otp(phone_number, code):
-    """Send an OTP through the sms.ir service line (خط خدماتی) verify API."""
-    mobile = phone_number[1:] if phone_number.startswith('0') else phone_number
+    send_template(phone_number, settings.SMS_IR_TEMPLATE_ID, {'CODE': code})
+
+
+def send_template(mobile, template_id, params):
+    """Send an SMS.ir template to a mobile number using a mapping of parameter names to values."""
     payload = json.dumps({
-        'mobile': mobile,
-        'templateId': settings.SMS_IR_TEMPLATE_ID,
-        'parameters': [{'name': 'CODE', 'value': code}],
+        'mobile': mobile.removeprefix('0'),
+        'templateId': template_id,
+        'parameters': [{'name': name, 'value': str(value)} for name, value in params.items()],
     }).encode()
     request = Request(
         VERIFY_URL,
@@ -34,20 +37,20 @@ def send_otp(phone_number, code):
     )
     try:
         with urlopen(request, timeout=10) as response:
-            raw = response.read().decode()
+            raw = response.read()
     except HTTPError as exc:
-        logger.warning('sms.ir rejected the OTP request: %s', exc.read().decode(errors='replace'))
-        raise SMSError('Could not send the verification code.') from exc
+        logger.warning('sms.ir rejected the template request with HTTP %s', exc.code)
+        raise SMSError('Could not send the SMS.') from exc
     except (URLError, TimeoutError) as exc:
-        logger.warning('sms.ir is unavailable: %s', exc)
-        raise SMSError('Could not send the verification code.') from exc
+        logger.warning('sms.ir is unavailable')
+        raise SMSError('Could not send the SMS.') from exc
 
     try:
         body = json.loads(raw) if raw else {}
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         logger.warning('sms.ir returned a non-JSON response')
-        raise SMSError('Could not send the verification code.') from exc
+        raise SMSError('Could not send the SMS.') from exc
 
-    if body.get('status') != 1:
-        logger.warning('sms.ir returned status %s: %s', body.get('status'), body.get('message'))
-        raise SMSError('Could not send the verification code.')
+    if not isinstance(body, dict) or body.get('status') != 1:
+        logger.warning('sms.ir did not accept the template request')
+        raise SMSError('Could not send the SMS.')

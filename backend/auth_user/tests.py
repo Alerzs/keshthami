@@ -1,5 +1,5 @@
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 from unittest.mock import MagicMock, patch
 
 from django.conf import settings
@@ -11,7 +11,7 @@ from rest_framework.test import APIClient
 
 from auth_user.models import OTP, OTPCooldown
 from auth_user.permissions import IsAdmin, IsVerified
-from auth_user.sms import SMSError, send_otp
+from auth_user.sms import SMSError, send_otp, send_template
 
 User = get_user_model()
 PHONE = '09121234567'
@@ -30,6 +30,11 @@ class UserModelTests(TestCase):
         second.refresh_from_db()
         self.assertIsNone(first.national_code)
         self.assertIsNone(second.national_code)
+
+    def test_postal_code_preserves_leading_zeroes_and_can_be_shared(self):
+        for phone in (PHONE, '09120000002'):
+            User.objects.create(username=phone, postal_code='۰۱۲۳۴۵۶۷۸۹')
+        self.assertEqual(User.objects.filter(postal_code='0123456789').count(), 2)
 
 
 class OTPModelTests(TestCase):
@@ -109,6 +114,18 @@ class SMSTests(TestCase):
         self.assertEqual(body['parameters'], [{'name': 'CODE', 'value': '54321'}])
         self.assertEqual(request.get_header('X-api-key'), settings.SMS_IR_API_KEY)
 
+    @patch('auth_user.sms.urlopen')
+    def test_shared_sender_accepts_custom_templates_and_parameters(self, urlopen):
+        urlopen.return_value.__enter__.return_value.read.return_value = b'{"status": 1}'
+        send_template(PHONE, 123, {'NAME': 'Sara', 'CREDIT': 200})
+
+        request = urlopen.call_args.args[0]
+        self.assertEqual(json.loads(request.data), {
+            'mobile': '9121234567',
+            'templateId': 123,
+            'parameters': [{'name': 'NAME', 'value': 'Sara'}, {'name': 'CREDIT', 'value': '200'}],
+        })
+
 
 class AuthAPITests(TestCase):
     def setUp(self):
@@ -141,19 +158,39 @@ class AuthAPITests(TestCase):
         self.assertIn('access', login.data)
         self.assertIn('refresh', login.data)
         user = User.objects.get(username=PHONE)
+        self.assertFalse(login.data['user']['is_verified'])
         self.assertFalse(user.has_usable_password())
         self.assertFalse(OTP.objects.filter(phone_number=PHONE).exists())
 
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access']}")
-        profile = self.client.patch(
-            reverse('profile'),
-            {'first_name': 'Sara', 'last_name': 'Ahmadi', 'national_code': '0499370899'},
-            format='json',
-        )
-        self.assertEqual(profile.status_code, 200, profile.content)
-        self.assertEqual(profile.data['phone_number'], PHONE)
-        self.assertEqual(profile.data['national_code'], '0499370899')
-        self.assertFalse(profile.data['has_password'])
+        user.first_name = 'Sara'
+        user.last_name = 'Ahmadi'
+        user.national_code = '0499370899'
+        user.birth_date = date(1990, 1, 1)
+        user.postal_code = '0123456789'
+        user.address = 'Test address'
+        user.verified_at = timezone.now()
+        user.is_verified = True
+        user.save()
+        current_profile = self.client.get(reverse('profile'))
+        self.assertEqual(current_profile.status_code, 200)
+        self.assertEqual(current_profile.data['phone_number'], PHONE)
+        self.assertEqual(current_profile.data['birth_date'], '1990-01-01')
+        self.assertEqual(current_profile.data['postal_code'], '0123456789')
+        self.assertEqual(current_profile.data['address'], 'Test address')
+        self.assertIsNotNone(current_profile.data['verified_at'])
+        self.assertFalse(current_profile.data['has_password'])
+
+        patch_profile = self.client.patch(reverse('profile'), {'first_name': 'Changed'}, format='json')
+        self.assertEqual(patch_profile.status_code, 405)
+
+    def test_otp_login_returns_existing_account(self):
+        user = User.objects.create(username=PHONE)
+        raw = OTP.issue(PHONE, OTP.Purpose.LOGIN)
+        response = self.client.post(reverse('otp-login'), {'phone_number': PHONE, 'code': raw}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['user']['id'], user.pk)
+        self.assertFalse(response.data['user']['is_verified'])
 
     def test_set_password_then_password_login(self):
         User.objects.create(username=PHONE)
@@ -201,6 +238,12 @@ class AuthAPITests(TestCase):
         self.assertEqual(response.status_code, 502)
         self.assertFalse(OTP.objects.filter(phone_number=PHONE).exists())
 
+    def test_phone_change_otp_requires_authentication(self):
+        response, code = self._send(OTP.Purpose.PHONE_CHANGE)
+        self.assertEqual(response.status_code, 401)
+        self.assertIsNone(code)
+        self.assertFalse(OTP.objects.exists())
+
     def test_password_set_requires_an_account(self):
         response, code = self._send(OTP.Purpose.PASSWORD_SET)
         self.assertEqual(response.status_code, 400)
@@ -216,6 +259,110 @@ class AuthAPITests(TestCase):
         )
         self.assertEqual(response.status_code, 403)
         self.assertTrue(OTP.objects.filter(phone_number=PHONE).exists())
+
+
+class PhoneChangeAPITests(TestCase):
+    target = '09120000008'
+
+    def setUp(self):
+        self.user = User.objects.create(username=PHONE)
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def _issue(self):
+        with patch('auth_user.views.send_otp') as send_otp:
+            response = self.client.post(
+                reverse('otp-send'),
+                {'phone_number': self.target, 'purpose': OTP.Purpose.PHONE_CHANGE},
+                format='json',
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(OTP.objects.get(phone_number=self.target).user_id, self.user.pk)
+        return send_otp.call_args.args[1]
+
+    def _change(self, code, phone=None):
+        return self.client.put(
+            reverse('phone-change'), {'phone_number': phone or self.target, 'code': code}, format='json',
+        )
+
+    def test_phone_change_confirmation_requires_authentication(self):
+        self.client.force_authenticate(user=None)
+        self.assertEqual(self._change('12345').status_code, 401)
+
+    def test_jwt_from_password_login_can_change_phone_with_new_number_otp(self):
+        password = 'a-strong-test-pass-1'
+        self.user.set_password(password)
+        self.user.save(update_fields=['password'])
+        self.client.force_authenticate(user=None)
+        login = self.client.post(
+            reverse('token-obtain'), {'phone_number': PHONE, 'password': password}, format='json',
+        )
+        self.assertEqual(login.status_code, 200, login.content)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access']}")
+
+        response = self._change(self._issue())
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(User.objects.get(pk=self.user.pk).username, self.target)
+
+    def test_challenge_is_bound_to_account_and_target_number(self):
+        code = self._issue()
+        other_user = User.objects.create(username='09120000007')
+        self.client.force_authenticate(other_user)
+        self.assertEqual(self._change(code).status_code, 400)
+
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self._change(code, phone='09120000009').status_code, 400)
+        response = self._change(code)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.data['phone_number'], self.target)
+        self.assertEqual(User.objects.get(pk=self.user.pk).username, self.target)
+        self.assertFalse(OTP.objects.exists())
+
+    @patch('auth_user.views.import_module')
+    def test_verified_account_changes_number_after_shahkar_match(self, import_module):
+        self.user.is_verified = True
+        self.user.national_code = '0499370899'
+        self.user.save()
+        shahkar_matches = import_module.return_value.shahkar_matches
+        shahkar_matches.return_value = True
+
+        response = self._change(self._issue())
+
+        self.assertEqual(response.status_code, 200, response.content)
+        shahkar_matches.assert_called_once_with(self.target, self.user.national_code)
+        self.assertEqual(response.data['phone_number'], self.target)
+        self.assertTrue(response.data['is_verified'])
+
+    @patch('auth_user.views.import_module')
+    def test_shahkar_mismatch_and_unavailability_preserve_current_number(self, import_module):
+        self.user.is_verified = True
+        self.user.national_code = '0499370899'
+        self.user.save()
+        import_module.return_value.shahkar_matches.return_value = False
+        self.assertEqual(self._change(self._issue()).status_code, 400)
+        self.assertEqual(User.objects.get(pk=self.user.pk).username, PHONE)
+
+        import_module.side_effect = ModuleNotFoundError('verification.finnotech')
+        self.assertEqual(self._change(self._issue()).status_code, 503)
+        self.assertEqual(User.objects.get(pk=self.user.pk).username, PHONE)
+
+    @patch('auth_user.views.import_module')
+    def test_number_claimed_during_shahkar_lookup_cannot_be_overwritten(self, import_module):
+        self.user.is_verified = True
+        self.user.national_code = '0499370899'
+        self.user.save()
+
+        def claim_phone(phone, _national_code):
+            User.objects.create(username=phone)
+            return True
+
+        import_module.return_value.shahkar_matches.side_effect = claim_phone
+        response = self._change(self._issue())
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(User.objects.get(pk=self.user.pk).username, PHONE)
+        self.assertEqual(User.objects.filter(username=self.target).count(), 1)
 
 
 class AccountPermissionTests(TestCase):

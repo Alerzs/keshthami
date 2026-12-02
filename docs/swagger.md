@@ -33,6 +33,8 @@ Compose starts PostgreSQL as a backend dependency. The Django entrypoint applies
 
 For a passwordless account, call `POST /auth/otp/send/` with `phone_number` and `purpose` set to `login`. Then call `POST /auth/otp/login/` with the same `phone_number` and the received `code`. The login response includes `access`, `refresh`, and `user`. [Authentication routes](../backend/auth_user/urls.py) · [Authentication views](../backend/auth_user/views.py)
 
+To change your mobile number, call `POST /auth/otp/send/` with a bearer access token, the new `phone_number`, and `purpose` set to `phone_change`. Then send the same number and the received `code` to `PUT /auth/me/phone/` with the access token. [Phone change routes](../backend/auth_user/urls.py)
+
 ## Try the shop workflow
 
 | Operation | What to send or expect |

@@ -6,7 +6,7 @@ from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from .models import OTP
-from .validators import normalize_digits, normalize_phone, validate_national_code
+from .validators import normalize_digits, normalize_phone
 
 User = get_user_model()
 
@@ -40,21 +40,17 @@ class UserSerializer(serializers.ModelSerializer):
             'first_name',
             'last_name',
             'national_code',
+            'postal_code',
+            'address',
+            'birth_date',
+            'is_verified',
+            'verified_at',
             'has_password',
         ]
+        read_only_fields = fields
 
     def get_has_password(self, user) -> bool:
         return user.has_usable_password()
-
-    def validate_national_code(self, value):
-        if not value:
-            return None
-        value = normalize_digits(value)
-        try:
-            validate_national_code(value)
-        except DjangoValidationError as exc:
-            raise serializers.ValidationError(exc.messages)
-        return value
 
 
 class TokenPairResponseSerializer(serializers.Serializer):
@@ -66,6 +62,15 @@ class TokenPairResponseSerializer(serializers.Serializer):
 class SendOTPSerializer(serializers.Serializer):
     phone_number = PhoneNumberField()
     purpose = serializers.ChoiceField(choices=OTP.Purpose.choices)
+
+
+class OTPDeliveryResponseSerializer(serializers.Serializer):
+    detail = serializers.CharField()
+
+
+class PhoneChangeSerializer(serializers.Serializer):
+    phone_number = PhoneNumberField()
+    code = OTPCodeField(write_only=True)
 
 
 class OTPLoginSerializer(serializers.Serializer):
