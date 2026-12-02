@@ -3,26 +3,22 @@ from importlib import import_module
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
-from drf_spectacular.utils import extend_schema, extend_schema_view
+from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
 from rest_framework import status
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.tokens import RefreshToken
-from rest_framework_simplejwt.views import (
-    TokenObtainPairView,
-    TokenRefreshView as JWTTokenRefreshView,
-)
+from rest_framework_simplejwt.views import TokenRefreshView as JWTTokenRefreshView
 
 from .models import OTP, OTPCooldown
 from .serializers import (
     OTPDeliveryResponseSerializer,
     OTPLoginSerializer,
-    PasswordLoginSerializer,
     PhoneChangeSerializer,
     SendOTPSerializer,
-    SetPasswordSerializer,
     TokenPairResponseSerializer,
     UserSerializer,
 )
@@ -69,10 +65,20 @@ class SendOTPView(APIView):
     permission_classes = [AllowAny]
 
     @extend_schema(
-        summary="Send a one-time code for login, password setup, or a mobile number change.",
-        description="The `phone_change` purpose requires a valid bearer access token.",
+        summary="Send a one-time code for login or a mobile number change.",
+        description=(
+            "`purpose=login` is public. "
+            "`purpose=phone_change` requires a bearer access token and `IsAuthenticated`."
+        ),
         request=SendOTPSerializer,
-        responses={200: OTPDeliveryResponseSerializer},
+        responses={
+            200: OTPDeliveryResponseSerializer,
+            401: OpenApiResponse(description=(
+                "A bearer access token is missing for `phone_change`, or the supplied "
+                "access token is invalid or expired."
+            )),
+            403: OpenApiResponse(description="The account requesting a login code is inactive."),
+        },
     )
     def post(self, request):
         serializer = SendOTPSerializer(data=request.data)
@@ -90,12 +96,6 @@ class SendOTPView(APIView):
 
         if user is not None and not user.is_active:
             raise PermissionDenied("This account is inactive.")
-        if purpose == OTP.Purpose.PASSWORD_SET and user is None:
-            raise ValidationError(
-                {
-                    "phone_number": "No account is registered for this phone number.",
-                }
-            )
 
         return deliver_otp(phone, purpose)
 
@@ -106,7 +106,10 @@ class OTPLoginView(APIView):
     @extend_schema(
         summary="Log in or register with a phone number and one-time code.",
         request=OTPLoginSerializer,
-        responses={200: TokenPairResponseSerializer},
+        responses={
+            200: TokenPairResponseSerializer,
+            403: OpenApiResponse(description="The account is inactive."),
+        },
     )
     @transaction.atomic
     def post(self, request):
@@ -127,52 +130,6 @@ class OTPLoginView(APIView):
             if not user.is_active:
                 raise PermissionDenied("This account is inactive.")
         return Response(token_pair(user))
-
-
-class SetPasswordView(APIView):
-    permission_classes = [AllowAny]
-
-    @extend_schema(
-        summary="Set a password with a one-time code and return tokens.",
-        request=SetPasswordSerializer,
-        responses={200: TokenPairResponseSerializer},
-    )
-    @transaction.atomic
-    def post(self, request):
-        serializer = SetPasswordSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        user = (
-            User.objects.select_for_update()
-            .filter(
-                pk=serializer.validated_data["user"].pk,
-                username=serializer.validated_data["phone_number"],
-                is_active=True,
-            )
-            .first()
-        )
-
-        if user is None or not OTP.consume(
-            user.username, OTP.Purpose.PASSWORD_SET, serializer.validated_data["code"]
-        ):
-            return Response(
-                {"code": "Invalid or expired code."}, status=status.HTTP_400_BAD_REQUEST
-            )
-
-        user.set_password(serializer.validated_data["password"])
-        user.save(update_fields=["password"])
-        return Response(token_pair(user))
-
-
-@extend_schema_view(
-    post=extend_schema(
-        summary="Log in with a phone number and password.",
-        request=PasswordLoginSerializer,
-        responses={200: TokenPairResponseSerializer},
-    ),
-)
-class PasswordLoginView(TokenObtainPairView):
-    permission_classes = [AllowAny]
-    serializer_class = PasswordLoginSerializer
 
 
 class ProfileView(APIView):
@@ -269,7 +226,14 @@ class PhoneChangeView(APIView):
 
 
 @extend_schema_view(
-    post=extend_schema(summary="Exchange a refresh token for a new access token."),
+    post=extend_schema(
+        summary="Exchange a refresh token for a new access token.",
+        description="Send the refresh JWT in the `refresh` field of the request body.",
+        responses={
+            200: TokenRefreshSerializer,
+            401: OpenApiResponse(description="The refresh token is invalid or expired, or the account is inactive."),
+        },
+    ),
 )
 class TokenRefreshView(JWTTokenRefreshView):
     pass

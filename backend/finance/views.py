@@ -4,7 +4,8 @@ from django.core.files.storage import default_storage
 from django.db import transaction
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
-from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema, inline_serializer
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiResponse, PolymorphicProxySerializer, extend_schema, inline_serializer
 from rest_framework import generics, serializers
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.pagination import PageNumberPagination
@@ -133,10 +134,15 @@ PRIVATE_FILES = [
 ]
 
 
-@extend_schema(exclude=True)
 class FinanceFileView(APIView):
-    """Upload the finance file (ID card...) only to owner or an admin"""
-
+    @extend_schema(
+        summary='Download a private finance file.',
+        description='Access is limited to the owner of the file or an account with `is_admin=True`.',
+        responses={
+            (200, 'application/pdf', 'image/jpeg', 'image/png', 'application/octet-stream'): OpenApiTypes.BINARY,
+            404: OpenApiResponse(description='The file does not exist or is unavailable to this account.'),
+        },
+    )
     def get(self, request, path):
         name = f'finance/{path}'
         for model, field, owner in PRIVATE_FILES:

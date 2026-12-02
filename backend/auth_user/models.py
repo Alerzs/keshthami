@@ -45,7 +45,6 @@ class User(AbstractUser):
     is_verified = models.BooleanField(_("verified"), default=False)
     verified_at = models.DateTimeField(_("verified at"), null=True, blank=True)
     is_admin = models.BooleanField(_("admin"), default=False)
-    password = models.CharField(_("password"), max_length=128, blank=True)
 
     USERNAME_FIELD = "username"
     REQUIRED_FIELDS = []
@@ -89,7 +88,6 @@ class OTPCooldown(Exception):
 class OTP(models.Model):
     class Purpose(models.TextChoices):
         LOGIN = "login", _("Login")
-        PASSWORD_SET = "password_set", _("Password set")
         PHONE_CHANGE = "phone_change", _("Phone change")
 
     user = models.ForeignKey(

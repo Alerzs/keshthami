@@ -23,6 +23,18 @@ class UserModelTests(TestCase):
         self.assertFalse(user.has_usable_password())
         self.assertEqual(str(user), PHONE)
 
+    def test_staff_can_log_into_django_admin_with_phone_and_password(self):
+        password = 'a-strong-test-pass-1'
+        User.objects.create_user(username=PHONE, password=password, is_staff=True)
+        admin_index = reverse('admin:index')
+
+        response = self.client.post(
+            reverse('admin:login'),
+            {'username': PHONE, 'password': password, 'next': admin_index},
+        )
+
+        self.assertRedirects(response, admin_index)
+
     def test_national_code_blank_is_stored_as_null(self):
         first = User.objects.create(username='09120000001', national_code='')
         second = User.objects.create(username='09120000002', national_code=None)
@@ -90,10 +102,11 @@ class OTPModelTests(TestCase):
         with self.assertRaises(OTPCooldown):
             OTP.issue(PHONE, OTP.Purpose.LOGIN)
 
-    def test_login_code_cannot_set_a_password(self):
-        raw = OTP.issue(PHONE, OTP.Purpose.LOGIN)
-        self.assertFalse(OTP.consume(PHONE, OTP.Purpose.PASSWORD_SET, raw))
-        self.assertTrue(OTP.objects.filter(purpose=OTP.Purpose.LOGIN).exists())
+    def test_phone_change_code_cannot_be_used_to_log_in(self):
+        user = User.objects.create(username='09120000007')
+        raw = OTP.issue(PHONE, OTP.Purpose.PHONE_CHANGE, user_id=user.pk)
+        self.assertFalse(OTP.consume(PHONE, OTP.Purpose.LOGIN, raw))
+        self.assertTrue(OTP.consume(PHONE, OTP.Purpose.PHONE_CHANGE, raw, user_id=user.pk))
 
 
 class SMSTests(TestCase):
@@ -192,41 +205,28 @@ class AuthAPITests(TestCase):
         self.assertEqual(response.data['user']['id'], user.pk)
         self.assertFalse(response.data['user']['is_verified'])
 
-    def test_set_password_then_password_login(self):
-        User.objects.create(username=PHONE)
-        response, code = self._send(OTP.Purpose.PASSWORD_SET)
-        self.assertEqual(response.status_code, 200, response.content)
-
-        updated = self.client.post(
-            reverse('otp-set-password'),
-            {'phone_number': PHONE, 'code': code, 'password': 'a-strong-pass-1'},
+    def test_refresh_accepts_token_issued_by_otp_login(self):
+        code = OTP.issue(PHONE, OTP.Purpose.LOGIN)
+        login = self.client.post(
+            reverse('otp-login'),
+            {'phone_number': PHONE, 'code': code},
             format='json',
         )
-        self.assertEqual(updated.status_code, 200, updated.content)
-        self.assertTrue(User.objects.get(username=PHONE).has_usable_password())
+        self.assertEqual(login.status_code, 200, login.content)
 
-        token = self.client.post(
-            reverse('token-obtain'),
-            {'phone_number': PHONE, 'password': 'a-strong-pass-1'},
-            format='json',
-        )
-        self.assertEqual(token.status_code, 200, token.content)
         refresh = self.client.post(
             reverse('token-refresh'),
-            {'refresh': token.data['refresh']},
+            {'refresh': login.data['refresh']},
             format='json',
         )
         self.assertEqual(refresh.status_code, 200, refresh.content)
-        self.assertIn('access', refresh.data)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh.data['access']}")
+        self.assertEqual(self.client.get(reverse('profile')).status_code, 200)
 
-    def test_otp_only_user_cannot_login_with_password(self):
-        User.objects.create(username=PHONE)
-        response = self.client.post(
-            reverse('token-obtain'),
-            {'phone_number': PHONE, 'password': 'irrelevant-password'},
-            format='json',
-        )
-        self.assertEqual(response.status_code, 401)
+    def test_password_routes_are_not_available(self):
+        for path in ('/auth/token/', '/auth/otp/set-password/'):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.post(path, {}, format='json').status_code, 404)
 
     def test_failed_sms_does_not_keep_the_code(self):
         with patch('auth_user.views.send_otp', side_effect=SMSError('failed')):
@@ -244,10 +244,13 @@ class AuthAPITests(TestCase):
         self.assertIsNone(code)
         self.assertFalse(OTP.objects.exists())
 
-    def test_password_set_requires_an_account(self):
-        response, code = self._send(OTP.Purpose.PASSWORD_SET)
-        self.assertEqual(response.status_code, 400)
+    def test_password_setup_is_not_an_otp_purpose(self):
+        User.objects.create(username=PHONE)
+        response, code = self._send('password_set')
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn('purpose', response.data)
         self.assertIsNone(code)
+        self.assertFalse(OTP.objects.exists())
 
     def test_inactive_user_is_rejected_without_spending_the_code(self):
         User.objects.create(username=PHONE, is_active=False)
@@ -289,13 +292,11 @@ class PhoneChangeAPITests(TestCase):
         self.client.force_authenticate(user=None)
         self.assertEqual(self._change('12345').status_code, 401)
 
-    def test_jwt_from_password_login_can_change_phone_with_new_number_otp(self):
-        password = 'a-strong-test-pass-1'
-        self.user.set_password(password)
-        self.user.save(update_fields=['password'])
+    def test_jwt_from_otp_login_can_change_phone_with_new_number_otp(self):
+        code = OTP.issue(PHONE, OTP.Purpose.LOGIN)
         self.client.force_authenticate(user=None)
         login = self.client.post(
-            reverse('token-obtain'), {'phone_number': PHONE, 'password': password}, format='json',
+            reverse('otp-login'), {'phone_number': PHONE, 'code': code}, format='json',
         )
         self.assertEqual(login.status_code, 200, login.content)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access']}")
