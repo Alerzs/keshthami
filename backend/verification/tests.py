@@ -75,11 +75,10 @@ class IdentityAPITests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(self.user)
 
-    def post(self, shahkar=True, name=('Ali', 'Ahmadi'), address='Tehran, Azadi St.', macna=MACNA, body=None):
+    def post(self, shahkar=True, name=('Ali', 'Ahmadi'), address='Tehran, Azadi St.', body=None):
         with patch.object(finnotech, 'shahkar_matches', return_value=shahkar) as shahkar_call, \
                 patch.object(finnotech, 'legal_name', return_value=name) as name_call, \
-                patch.object(finnotech, 'postal_address', return_value=address), \
-                patch.object(finnotech, 'macna_inquiry', return_value=macna):
+                patch.object(finnotech, 'postal_address', return_value=address):
             r = self.client.post(self.url, body or self.body, format='json')
         self.calls = shahkar_call, name_call
         return r
@@ -88,8 +87,10 @@ class IdentityAPITests(TestCase):
         self.user.refresh_from_db()
         self.assertEqual((self.user.is_verified, self.user.national_code, self.user.birth_date), (False, None, None))
 
-    def test_success_saves_everything(self):
-        r = self.post()
+    def test_success_saves_identity_without_macna(self):
+        with patch.object(finnotech, 'macna_inquiry', side_effect=finnotech.FinnotechError) as macna:
+            r = self.post()
+        macna.assert_not_called()
         self.assertEqual((r.status_code, r.data['is_verified']), (200, True))
         self.calls[0].assert_called_once_with('09120000001', '0012345679')  # the account's own mobile
         self.calls[1].assert_called_once_with('0012345679', '1373/01/25')  # Jalali for Finnotech
@@ -99,21 +100,40 @@ class IdentityAPITests(TestCase):
                          ('0012345679', '1234567890', 'Ali', 'Ahmadi', 'Tehran, Azadi St.'))
         self.assertEqual(u.birth_date, date(1994, 4, 14))  # stored in Gregorian
         self.assertIsNotNone(u.verified_at)
-        self.assertEqual((u.macna, r.data['macna']), (MACNA, MACNA))
+        self.assertIsNone(u.macna)
 
-    def test_no_macna_record_still_verifies(self):
-        r = self.post(macna=None)
-        self.assertEqual((r.status_code, r.data['is_verified'], r.data['macna']), (200, True, None))
+    def test_verification_preserves_existing_macna_record(self):
+        self.user.macna = MACNA
+        self.user.save(update_fields=['macna'])
+        r = self.post()
+        self.assertEqual((r.status_code, r.data['is_verified'], r.data['macna']), (200, True, MACNA))
 
     def test_failed_checks_save_nothing(self):
-        for kwargs in ({'shahkar': False}, {'name': None}, {'address': None}):
-            self.assertEqual(self.post(**kwargs).status_code, 400, kwargs)
+        for kwargs, stage, code in (
+            ({'shahkar': False}, 'shahkar', 'mobile_national_code_mismatch'),
+            ({'name': None}, 'identity', 'identity_not_found'),
+            ({'address': None}, 'postal_address', 'postal_address_not_found'),
+        ):
+            r = self.post(**kwargs)
+            self.assertEqual((r.status_code, r.data['stage'], r.data['code']), (400, stage, code))
+            self.assertTrue(r.data['detail'])
             self.assert_unchanged()
 
-    def test_provider_failure_is_503(self):
-        with patch.object(finnotech, 'shahkar_matches', side_effect=finnotech.FinnotechError):
-            self.assertEqual(self.client.post(self.url, self.body, format='json').status_code, 503)
-        self.assert_unchanged()
+    def test_provider_failure_identifies_the_stage(self):
+        prior_answers = []
+        for stage, successful_result in (
+            ('shahkar', {'isValid': True}),
+            ('identity', {'firstName': 'Ali', 'lastName': 'Ahmadi'}),
+            ('postal_address', {'address': 'Tehran, Azadi St.'}),
+        ):
+            with self.subTest(stage=stage):
+                cache.clear()
+                with patch.object(finnotech, '_call', side_effect=[*prior_answers, (503, {})]):
+                    r = self.client.post(self.url, self.body, format='json')
+                self.assertEqual((r.status_code, r.data['stage'], r.data['code']), (503, stage, 'provider_unavailable'))
+                self.assertTrue(r.data['detail'])
+                self.assert_unchanged()
+                prior_answers.extend([TOKEN, done(successful_result)])
 
     def test_bad_input(self):
         for field, value in (('national_code', '0012345678'), ('postal_code', '123'), ('birth_date', '1373-01-25'),

@@ -4,6 +4,12 @@ from rest_framework import serializers
 from auth_user.validators import normalize_digits, normalize_postal_code, validate_national_code
 
 
+class CheckErrorSerializer(serializers.Serializer):
+    stage = serializers.CharField()
+    code = serializers.CharField()
+    detail = serializers.CharField()
+
+
 class IdentitySerializer(serializers.Serializer):
     """Input of POST /verification/identity/. Persian digits are accepted everywhere."""
     national_code = serializers.CharField()

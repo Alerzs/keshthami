@@ -9,6 +9,7 @@ from rest_framework.test import APIClient
 from auth_user.models import User
 
 from shop.models import Transaction
+from verification import finnotech
 
 from .models import BankRankCredit, CooperativeCultivationCredit, Document, InvestmentCredit, Payment, available_credit
 
@@ -29,10 +30,48 @@ class FinanceAPITests(TestCase):
         return self.client.post('/finance/plans/investment/', body, format='json')
 
     def test_farmer_creates_plan_but_cannot_set_admin_fields(self):
-        r = self.create_investment()
+        with patch.object(finnotech, 'macna_inquiry') as macna:
+            r = self.create_investment()
+        macna.assert_not_called()
         self.assertEqual(r.status_code, 201)
         plan = InvestmentCredit.objects.get()
         self.assertEqual((plan.user, plan.status, plan.credit_amount), (self.farmer, 'pending', None))
+
+    def test_bank_plan_stores_macna_without_calculating_bank_rank(self):
+        self.farmer.national_code = '0012345679'
+        self.farmer.save(update_fields=['national_code'])
+        self.login(self.farmer)
+        record = {'remain': {'iran': 100, 'bank': 200}, 'history': []}
+        for result in (record, None):
+            with self.subTest(result=result):
+                with patch.object(finnotech, 'macna_inquiry', return_value=result) as macna:
+                    r = self.client.post('/finance/plans/bank/', {'bank_rank': 'A'}, format='json')
+                self.assertEqual(r.status_code, 201, r.data)
+                macna.assert_called_once_with(self.farmer.national_code)
+                self.assertEqual(BankRankCredit.objects.get(pk=r.data['id']).bank_rank, 'A')
+                self.farmer.refresh_from_db()
+                self.assertEqual(self.farmer.macna, result)
+
+    def test_bank_plan_is_not_created_if_macna_is_unavailable(self):
+        self.farmer.national_code = '0012345679'
+        self.farmer.macna = {'remain': {'iran': 100, 'bank': 200}, 'history': []}
+        self.farmer.save(update_fields=['national_code', 'macna'])
+        self.login(self.farmer)
+        with patch.object(finnotech, 'macna_inquiry', side_effect=finnotech.FinnotechError):
+            r = self.client.post('/finance/plans/bank/', {'bank_rank': 'A'}, format='json')
+        self.assertEqual((r.status_code, r.data['stage'], r.data['code']), (503, 'macna', 'provider_unavailable'))
+        self.assertFalse(BankRankCredit.objects.exists())
+        saved_user = User.objects.get(pk=self.farmer.pk)
+        self.assertTrue(saved_user.is_verified)
+        self.assertEqual(saved_user.macna, self.farmer.macna)
+
+    def test_bank_plan_requires_an_account_national_code(self):
+        self.login(self.farmer)
+        with patch.object(finnotech, 'macna_inquiry') as macna:
+            r = self.client.post('/finance/plans/bank/', {'bank_rank': 'A'}, format='json')
+        self.assertEqual((r.status_code, r.data['stage'], r.data['code']), (400, 'macna', 'national_code_required'))
+        macna.assert_not_called()
+        self.assertFalse(BankRankCredit.objects.exists())
 
     def test_invalid_values_are_rejected(self):
         self.login(self.farmer)

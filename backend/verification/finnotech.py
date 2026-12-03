@@ -109,7 +109,7 @@ def macna_inquiry(national_code):
     """MACNA record of a national code, or None if not found.
 
     A dict with 'remain' ({'iran': ..., 'bank': ...}) and 'history' (cards: bank, state, dates).
-    Saved on the user at identity verification (financial rank).
+    Stored on the user when a bank plan is submitted.
     """
     result = _get(MACNA_SCOPE, 'credit/v2/clients/{client_id}/macnaInquiry', nationalCode=national_code)
     return result[0] if isinstance(result, list) and result else None
