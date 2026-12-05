@@ -6,6 +6,7 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from auth_user.models import User
+from finance.models import BankRankCredit
 
 from . import finnotech
 
@@ -62,9 +63,6 @@ class FinnotechTests(TestCase):
                 finnotech.postal_address('1234567890')
 
 
-MACNA = {'remain': {'iran': 100, 'bank': 200}, 'history': []}
-
-
 class IdentityAPITests(TestCase):
     url = '/verification/identity/'
     body = {'national_code': '۰۰۱۲۳۴۵۶۷۹', 'postal_code': '1234567890', 'birth_date': '۱۳۷۳/۰۱/۲۵'}
@@ -100,13 +98,7 @@ class IdentityAPITests(TestCase):
                          ('0012345679', '1234567890', 'Ali', 'Ahmadi', 'Tehran, Azadi St.'))
         self.assertEqual(u.birth_date, date(1994, 4, 14))  # stored in Gregorian
         self.assertIsNotNone(u.verified_at)
-        self.assertIsNone(u.macna)
-
-    def test_verification_preserves_existing_macna_record(self):
-        self.user.macna = MACNA
-        self.user.save(update_fields=['macna'])
-        r = self.post()
-        self.assertEqual((r.status_code, r.data['is_verified'], r.data['macna']), (200, True, MACNA))
+        self.assertNotIn('macna', r.data)  # MACNA belongs to the bank plan, not the profile
 
     def test_failed_checks_save_nothing(self):
         for kwargs, stage, code in (
@@ -162,3 +154,46 @@ class IdentityAPITests(TestCase):
 
     def test_login_required(self):
         self.assertEqual(APIClient().post(self.url, self.body, format='json').status_code, 401)
+
+
+
+class MacnaAPITests(TestCase):
+    record = {'remain': {'iran': 100, 'bank': 200}, 'history': []}
+
+    def setUp(self):
+        self.user = User.objects.create(username='09120000001', is_verified=True, national_code='0012345679')
+        self.plan = BankRankCredit.objects.create(user=self.user, bank_rank='A')
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def post(self, plan_id=None, **macna):
+        with patch.object(finnotech, 'macna_inquiry', **macna) as call:
+            r = self.client.post(f'/verification/macna/{plan_id or self.plan.id}/')
+        self.call = call
+        self.plan.refresh_from_db()
+        return r
+
+    def test_record_is_saved_on_the_bank_plan(self):
+        r = self.post(return_value=self.record)
+        self.call.assert_called_once_with('0012345679')
+        self.assertEqual((r.status_code, r.data['macna'], self.plan.macna), (200, self.record, self.record))
+
+    def test_no_record(self):
+        self.assertEqual((self.post(return_value=None).status_code, self.plan.macna), (200, None))
+
+    def test_provider_failure_saves_nothing(self):
+        r = self.post(side_effect=finnotech.FinnotechError)
+        self.assertEqual((r.status_code, r.data['code'], self.plan.macna), (503, 'provider_unavailable', None))
+
+    def test_only_own_pending_plan_and_no_paid_call_otherwise(self):
+        other = BankRankCredit.objects.create(user=User.objects.create(username='09120000002'), bank_rank='B')
+        self.assertEqual(self.post(plan_id=other.id).status_code, 404)  # not mine
+        self.call.assert_not_called()
+        BankRankCredit.objects.filter(pk=self.plan.pk).update(status='approved', credit_amount=1)
+        self.assertEqual(self.post().status_code, 400)  # decided
+        self.call.assert_not_called()
+
+    def test_verified_account_required(self):
+        self.user.is_verified = False
+        self.user.save()
+        self.assertEqual(self.post().status_code, 403)

@@ -7,7 +7,10 @@ from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 from auth_user.models import User
+from auth_user.permissions import IsVerified
 from auth_user.serializers import UserSerializer
+from finance.models import BankRankCredit
+from finance.views import get_plan, my_pending_plan
 
 from . import finnotech
 from .exceptions import CheckFailed
@@ -91,3 +94,37 @@ class IdentityView(APIView):
                 ) from exc
             raise
         return Response(UserSerializer(user).data)
+
+
+
+class MacnaView(APIView):
+    """POST /verification/macna/<plan id>/: fetch the user's MACNA record and save it on their bank plan.
+
+    Separate from submitting the plan: submit the bank plan first, then call this
+    while the plan is still pending.
+    """
+    permission_classes = [IsVerified]
+
+    @extend_schema(
+        summary='Fetch the MACNA financial record and save it on your pending bank plan.',
+        request=None,
+        responses={
+            200: get_plan('bank', False)[1],  # same call form as finance, so Swagger sees one serializer
+            503: OpenApiResponse(response=CheckErrorSerializer, description='provider_unavailable at stage macna.'),
+        },
+    )
+    def post(self, request, plan_id):
+        with transaction.atomic():  # 404 / 400 before the paid call
+            my_pending_plan(BankRankCredit, plan_id, request.user)
+        try:
+            record = finnotech.macna_inquiry(request.user.national_code)  # None if there is no record
+        except finnotech.FinnotechError as exc:
+            raise CheckFailed(
+                'macna', 'provider_unavailable', 'The bank record service is unavailable. Try again later.',
+                status_code=503,
+            ) from exc
+        with transaction.atomic():
+            plan = my_pending_plan(BankRankCredit, plan_id, request.user)  # still pending after the lookup
+            plan.macna = record
+            plan.save(update_fields=['macna'])
+        return Response(get_plan('bank', False)[1](plan, context={'request': request}).data)

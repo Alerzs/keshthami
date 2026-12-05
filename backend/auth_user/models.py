@@ -44,8 +44,6 @@ class User(AbstractUser):
     birth_date = models.DateField(_("birth date"), null=True, blank=True)
     is_verified = models.BooleanField(_("verified"), default=False)
     verified_at = models.DateTimeField(_("verified at"), null=True, blank=True)
-    # Financial record from Finnotech MACNA, saved when a bank plan is submitted.
-    macna = models.JSONField(_("MACNA record"), null=True, blank=True)
     is_admin = models.BooleanField(_("admin"), default=False)
 
     USERNAME_FIELD = "username"

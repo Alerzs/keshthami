@@ -12,11 +12,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from auth_user.models import User
 from auth_user.permissions import IsAdmin, IsVerified
-from verification import finnotech
-from verification.exceptions import CheckFailed
-from verification.serializers import CheckErrorSerializer
 
 from . import notifications
 from .models import (
@@ -36,7 +32,7 @@ PLANS = {
 FIELD_STEPS = {'pending': ['inspected', 'rejected'], 'inspected': ['approved', 'rejected']}
 STEPS = {'investment': {'pending': ['approved', 'rejected']}, 'bank': {'pending': ['approved', 'rejected']},
          'cooperative': FIELD_STEPS, 'product': FIELD_STEPS}
-BANK_EXTRA = {'documents': DocumentSerializer(many=True, read_only=True)}
+BANK_EXTRA = {'documents': DocumentSerializer(many=True, read_only=True), 'macna': serializers.JSONField(read_only=True)}
 
 
 @lru_cache  # build each serializer class once, not on every request
@@ -88,58 +84,16 @@ class PlanCreateView(APIView):
 
     @extend_schema(
         summary='Submit a credit plan. Kind is investment, cooperative, product, or bank.',
-        description='Submitting a bank plan retrieves the account holder’s MACNA record.',
         request=any_plan('Plan'),
-        responses={
-            201: any_plan('Plan'),
-            400: OpenApiResponse(
-                response=OpenApiTypes.OBJECT,
-                description='Field validation errors, or national_code_required at stage macna.',
-            ),
-            409: OpenApiResponse(
-                response=CheckErrorSerializer,
-                description='account_changed at stage macna. The account changed during the lookup.',
-            ),
-            503: OpenApiResponse(
-                response=CheckErrorSerializer,
-                description='provider_unavailable at stage macna when submitting a bank plan.',
-            ),
-        },
+        responses={201: any_plan('Plan')},
     )
     def post(self, request, kind):
         _, serializer_class = get_plan(kind)
         serializer = serializer_class(data=request.data, context={'request': request})
         serializer.is_valid(raise_exception=True)
-        if kind == 'bank':
-            self.save_bank_plan(serializer, request.user)
-        else:
-            serializer.save(user=request.user)
+        serializer.save(user=request.user)
         notifications.plan_registered(request.user, kind)
         return Response(serializer.data, status=201)
-
-    def save_bank_plan(self, serializer, user):
-        national_code = user.national_code
-        if not national_code:
-            raise CheckFailed('macna', 'national_code_required', 'A national code is required for a bank plan.')
-        try:
-            record = finnotech.macna_inquiry(national_code)
-        except finnotech.FinnotechError as exc:
-            raise CheckFailed(
-                'macna', 'provider_unavailable', 'The bank record service is unavailable. Try again later.',
-                status_code=503,
-            ) from exc
-
-        with transaction.atomic():
-            # Save the financial record only if it still applies to the verified account.
-            updated = User.objects.filter(
-                pk=user.pk, national_code=national_code, is_verified=True, is_active=True,
-            ).update(macna=record)
-            if not updated:
-                raise CheckFailed(
-                    'macna', 'account_changed', 'Your account changed during the bank record lookup. Try again.',
-                    status_code=409,
-                )
-            serializer.save(user=user)
 
 
 def my_pending_plan(model, pk, user):

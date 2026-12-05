@@ -28,7 +28,6 @@ class OTPCodeField(serializers.CharField):
 
 class UserSerializer(serializers.ModelSerializer):
     phone_number = serializers.CharField(source='username', read_only=True)
-    has_password = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -43,13 +42,8 @@ class UserSerializer(serializers.ModelSerializer):
             'birth_date',
             'is_verified',
             'verified_at',
-            'macna',
-            'has_password',
         ]
         read_only_fields = fields
-
-    def get_has_password(self, user) -> bool:
-        return user.has_usable_password()
 
 
 class TokenPairResponseSerializer(serializers.Serializer):

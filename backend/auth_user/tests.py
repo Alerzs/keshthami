@@ -192,7 +192,7 @@ class AuthAPITests(TestCase):
         self.assertEqual(current_profile.data['postal_code'], '0123456789')
         self.assertEqual(current_profile.data['address'], 'Test address')
         self.assertIsNotNone(current_profile.data['verified_at'])
-        self.assertFalse(current_profile.data['has_password'])
+        self.assertNotIn('has_password', current_profile.data)  # no passwords in this project
 
         patch_profile = self.client.patch(reverse('profile'), {'first_name': 'Changed'}, format='json')
         self.assertEqual(patch_profile.status_code, 405)
