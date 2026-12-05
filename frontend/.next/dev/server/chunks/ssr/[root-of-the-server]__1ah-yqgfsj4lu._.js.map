@@ -1,0 +1,8 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["file:///home/kamyar021/Desktop/projectKeshavarzi/my-app/app/components/auth/LoginFlow.tsx"],"sourcesContent":["import React from \"react\";\n\nfunction LoginFlow() {\n  return <div>LoginFlow</div>;\n}\n\nexport default LoginFlow;\n"],"names":["LoginFlow"],"mappings":";;;;;;AAEA,SAASA;IACP,qBAAO,8OAAC;kBAAI;;;;;;AACd;uCAEeA"}},
+    {"offset": {"line": 22, "column": 0}, "map": {"version":3,"sources":["file:///home/kamyar021/Desktop/projectKeshavarzi/my-app/app/favicon.ico.mjs%20(structured%20image%20object)"],"sourcesContent":["import src from \"IMAGE\";\nexport default { src, width: 48, height: 48 }\n"],"names":["src","width","height"],"mappings":";;;;AAAA;;uCACe;IAAEA,KAAAA,mIAAG;IAAEC,OAAO;IAAIC,QAAQ;AAAG"}},
+    {"offset": {"line": 36, "column": 0}, "map": {"version":3,"sources":["file:///home/kamyar021/Desktop/projectKeshavarzi/my-app/app/login/page.tsx"],"sourcesContent":["import LoginFlow from \"../components/auth/LoginFlow\";\n\nfunction LoginPage() {\n  return <LoginFlow />;\n}\n\nexport default LoginPage;\n"],"names":["LoginPage"],"mappings":";;;;;AAAA;;;AAEA,SAASA;IACP,qBAAO,8OAAC,kJAAS;;;;;AACnB;uCAEeA"}}]
+}
