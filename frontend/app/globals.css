@@ -1,0 +1,143 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("/fonts/Vazirmatn[wght].woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  --font-sans: "Vazirmatn", sans-serif;
+  --font-vazir: "Vazirmatn", sans-serif;
+  --color-copy-muted: #707070;
+}
+
+body {
+  font-family: "Vazirmatn", sans-serif;
+  font-weight: 400;
+}
+
+/* style slider */
+.credit-slider .swiper {
+  padding-top: 40px;
+  padding-bottom: 65px;
+}
+
+.credit-slider .swiper-wrapper {
+  align-items: center;
+}
+
+/* Inactive Slides */
+.credit-slider .swiper-slide {
+  height: auto;
+  transform: scale(0.85) translateY(12px);
+  transform-origin: center center;
+  opacity: 0.95;
+  z-index: 1;
+
+  transition:
+    transform 450ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 450ms ease;
+}
+
+/* Active Slide */
+.credit-slider .swiper-slide-active {
+  transform: scale(1.05) translateY(-8px);
+  opacity: 1;
+  z-index: 10;
+}
+
+/* Keep the image subdued while retaining contrast for adjacent card text. */
+.credit-slider .swiper-slide img {
+  opacity: 0.79;
+  transition: opacity 450ms ease;
+}
+
+.credit-slider .swiper-slide-active img {
+  opacity: 1;
+}
+
+/* Active Card Shadow */
+.credit-slider .swiper-slide article {
+  transition:
+    box-shadow 450ms ease,
+    border-color 450ms ease;
+}
+
+.credit-slider .swiper-slide-active article {
+  border-color: #bcbba9;
+
+  box-shadow:
+    0 12px 24px rgba(0, 0, 0, 0.12),
+    0 3px 8px rgba(0, 0, 0, 0.08);
+}
+
+/* Pagination */
+.credit-slider .swiper-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  bottom: 12px;
+}
+
+.credit-slider .swiper-pagination-bullet {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+
+  width: 23px;
+  height: 23px;
+  margin: 0 !important;
+
+  background: #aaa681;
+  color: #20231a;
+  font-size: 13px;
+  font-weight: 500;
+  opacity: 1;
+
+  transition:
+    transform 250ms ease,
+    background-color 250ms ease;
+}
+
+.credit-slider .swiper-pagination-bullet-active {
+  background: #7d7447;
+  color: #ffffff;
+  transform: scale(1.25);
+  box-shadow: 0 2px 6px #00000025;
+}
+
+/* Small Mobile */
+@media (max-width: 375px) {
+  .credit-slider .swiper-slide {
+    transform: scale(0.85) translateY(8px);
+  }
+
+  .credit-slider .swiper-slide-active {
+    transform: scale(1.02) translateY(-6px);
+  }
+}
+
+/* Tablet */
+@media (min-width: 768px) {
+  .credit-slider .swiper-slide {
+    transform: scale(0.85) translateY(16px);
+  }
+
+  .credit-slider .swiper-slide-active {
+    transform: scale(1.08) translateY(-10px);
+  }
+}
+
+/* Accessibility */
+@media (prefers-reduced-motion: reduce) {
+  .credit-slider .swiper-slide,
+  .credit-slider .swiper-slide article,
+  .credit-slider .swiper-slide img,
+  .credit-slider .swiper-pagination-bullet {
+    transition: none;
+  }
+}
