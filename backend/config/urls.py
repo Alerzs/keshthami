@@ -19,7 +19,20 @@ urlpatterns = [
     path('docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
 ]
 
+# Public product images. In production nginx also serves /media/; this keeps
+# local/runserver and direct backend access working when DEBUG is off.
 urlpatterns += static(
     f'{settings.MEDIA_URL}shop/products/',
     document_root=Path(settings.MEDIA_ROOT) / 'shop' / 'products',
 )
+if not settings.DEBUG:
+    from django.urls import re_path
+    from django.views.static import serve
+
+    urlpatterns += [
+        re_path(
+            r'^media/shop/products/(?P<path>.*)$',
+            serve,
+            {'document_root': Path(settings.MEDIA_ROOT) / 'shop' / 'products'},
+        ),
+    ]
