@@ -168,6 +168,8 @@ FINNOTECH_BASE_URL = env('FINNOTECH_BASE_URL', default='https://api.finnotech.ir
 FINNOTECH_CLIENT_ID = env('FINNOTECH_CLIENT_ID', default='')
 FINNOTECH_CLIENT_SECRET = env('FINNOTECH_CLIENT_SECRET', default='')
 FINNOTECH_NID = env('FINNOTECH_NID', default='')
+# Must match the redirect address registered for our app in the Finnotech console (credit report SMS).
+FINNOTECH_REDIRECT_URI = env('FINNOTECH_REDIRECT_URI', default='https://keshthami.ir/')
 OTP_LENGTH = 5
 OTP_TTL_SECONDS = 120
 OTP_RESEND_SECONDS = 60

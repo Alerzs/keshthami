@@ -33,7 +33,7 @@ PLANS = {
 FIELD_STEPS = {'pending': ['inspected', 'rejected'], 'inspected': ['approved', 'rejected']}
 STEPS = {'investment': {'pending': ['approved', 'rejected']}, 'bank': {'pending': ['approved', 'rejected']},
          'cooperative': FIELD_STEPS, 'product': FIELD_STEPS}
-BANK_EXTRA = {'documents': DocumentSerializer(many=True, read_only=True), 'macna': serializers.JSONField(read_only=True)}
+BANK_EXTRA = {'documents': DocumentSerializer(many=True, read_only=True), 'credit_report': serializers.JSONField(read_only=True)}
 
 
 @lru_cache  # build each serializer class once, not on every request

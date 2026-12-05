@@ -99,8 +99,9 @@ class BankRankCredit(models.Model):
     bank_rank = models.CharField(_('bank rank'), max_length=32)
     birth_certificate_image = models.FileField(_('birth certificate image'), upload_to='finance/bank_rank_credits/birth_certificates/%Y/%m/', blank=True)
     national_id_card_image = models.FileField(_('national ID card image'), upload_to='finance/bank_rank_credits/national_id_cards/%Y/%m/', blank=True)
-    # Financial record from Finnotech MACNA, saved by POST /verification/macna/<plan id>/; empty if none
-    macna = models.JSONField(_('MACNA record'), null=True, blank=True)
+    # Finnotech credit report (score, risk), from /verification/credit-report/<plan id>/
+    credit_assessment_id = models.CharField(_('credit assessment ID'), max_length=64, blank=True)
+    credit_report = models.JSONField(_('credit report'), null=True, blank=True)
 
     class Meta:
         verbose_name = _('bank rank credit')

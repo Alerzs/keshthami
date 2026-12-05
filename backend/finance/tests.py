@@ -30,19 +30,17 @@ class FinanceAPITests(TestCase):
         return self.client.post('/finance/plans/investment/', body, format='json')
 
     def test_farmer_creates_plan_but_cannot_set_admin_fields(self):
-        with patch.object(finnotech, 'macna_inquiry') as macna:
-            r = self.create_investment()
-        macna.assert_not_called()
+        r = self.create_investment()
         self.assertEqual(r.status_code, 201)
         plan = InvestmentCredit.objects.get()
         self.assertEqual((plan.user, plan.status, plan.credit_amount), (self.farmer, 'pending', None))
 
-    def test_bank_plan_is_submitted_without_macna(self):
+    def test_bank_plan_is_submitted_without_credit_report(self):
         self.login(self.farmer)
-        with patch.object(finnotech, 'macna_inquiry') as macna:
+        with patch.object(finnotech, 'credit_report_start') as credit:
             r = self.client.post('/finance/plans/bank/', {'bank_rank': 'A'}, format='json')
-        macna.assert_not_called()  # MACNA is a separate call in the verification app
-        self.assertEqual((r.status_code, r.data['macna']), (201, None))
+        credit.assert_not_called()  # the credit report is a separate call in the verification app
+        self.assertEqual((r.status_code, r.data['credit_report']), (201, None))
 
     def test_invalid_values_are_rejected(self):
         self.login(self.farmer)

@@ -43,13 +43,35 @@ class FinnotechTests(TestCase):
         scopes = [c.kwargs['body']['scopes'] for c in call.call_args_list if c.kwargs.get('method') == 'POST']
         self.assertEqual(scopes, [finnotech.IDENTITY_SCOPE, finnotech.POSTAL_SCOPE])
 
-    def test_macna(self):
-        record = {'remain': {'iran': 100, 'bank': 200}, 'history': []}
-        with patch.object(finnotech, '_call', side_effect=[TOKEN, done([record]), done([])]) as call:
-            self.assertEqual(finnotech.macna_inquiry('0012345679'), record)
-            self.assertIsNone(finnotech.macna_inquiry('0012345679'))  # no record
-        self.assertIn('/credit/v2/clients/keshthami/macnaInquiry?nationalCode=0012345679', call.call_args_list[1].args[0])
-        self.assertEqual(call.call_args_list[0].kwargs['body']['scopes'], finnotech.MACNA_SCOPE)
+    def test_credit_report_with_the_users_permission(self):
+        report = {'creditScore': {'score': '675', 'risk': 'A2'}}
+        answers = [
+            (200, {'result': {'trackId': 't1'}, 'status': 'DONE'}),  # consent SMS sent
+            (200, {'result': {'code': 'c1'}, 'status': 'DONE'}),  # the user's code is right
+            (200, {'result': {'value': 'user-token', 'lifeTime': 864000000}}),  # their token
+            (400, {}),  # a wrong code
+            (200, {'assessmentId': 'a1'}), (400, {}),  # step 1; then mobile mismatch
+            (200, {'status': 'IN_PROGRESS'}), (200, {'status': 'DONE', 'data': report}), (422, {}),  # step 2
+        ]
+        with patch.object(finnotech, '_call', side_effect=answers) as call:
+            self.assertEqual(finnotech.credit_consent_start('09120000001'), 't1')
+            self.assertEqual(finnotech.credit_consent_token('09120000001', '0012345679', '123', 't1'), ('user-token', 864000))
+            self.assertIsNone(finnotech.credit_consent_token('09120000001', '0012345679', '999', 't1'))
+            self.assertEqual(finnotech.credit_report_start('user-token', '0012345679', '09120000001'), 'a1')
+            self.assertIsNone(finnotech.credit_report_start('user-token', '0012345679', '09120000002'))
+            self.assertIsNone(finnotech.credit_report('user-token', 'a1'))  # still being prepared
+            self.assertEqual(finnotech.credit_report('user-token', 'a1'), report)
+            with self.assertRaises(finnotech.FinnotechError):
+                finnotech.credit_report('user-token', 'a1')  # FAILED
+        calls = call.call_args_list
+        self.assertIn('/dev/v2/oauth2/authorize?', calls[0].args[0])
+        self.assertIn('auth_type=SMS', calls[0].args[0])
+        self.assertEqual(calls[1].kwargs['body'], {'mobile': '09120000001', 'otp': '123', 'nid': '0012345679', 'trackId': 't1'})
+        self.assertEqual(calls[2].kwargs['body']['grant_type'], 'authorization_code')
+        self.assertIn('/credit/v2/clients/keshthami/assessmentSubmit/json', calls[4].args[0])
+        self.assertEqual(calls[4].kwargs['body'], {'nationalCode': '0012345679', 'mobileNumber': '09120000001'})
+        self.assertIn('/assessmentInquiry?assessmentId=a1', calls[6].args[0])
+        self.assertEqual(calls[6].kwargs['headers']['Authorization'], 'Bearer user-token')  # the user's own token
 
     def test_wrong_data_is_none_not_an_error(self):
         with patch.object(finnotech, '_call', side_effect=[TOKEN, (404, {}), TOKEN, (400, {})]):
@@ -87,10 +109,10 @@ class IdentityAPITests(TestCase):
         self.user.refresh_from_db()
         self.assertEqual((self.user.is_verified, self.user.national_code, self.user.birth_date), (False, None, None))
 
-    def test_success_saves_identity_without_macna(self):
-        with patch.object(finnotech, 'macna_inquiry', side_effect=finnotech.FinnotechError) as macna:
+    def test_success_saves_identity(self):
+        with patch.object(finnotech, 'credit_report_start') as credit:
             r = self.post()
-        macna.assert_not_called()
+        credit.assert_not_called()  # the credit report belongs to the bank plan
         self.assertEqual((r.status_code, r.data['is_verified']), (200, True))
         self.calls[0].assert_called_once_with('09120000001', '0012345679')  # the account's own mobile
         self.calls[1].assert_called_once_with('0012345679', '1373/01/25')  # Jalali for Finnotech
@@ -100,7 +122,6 @@ class IdentityAPITests(TestCase):
                          ('0012345679', '1234567890', 'Ali', 'Ahmadi', 'Tehran, Azadi St.'))
         self.assertEqual(u.birth_date, date(1994, 4, 14))  # stored in Gregorian
         self.assertIsNotNone(u.verified_at)
-        self.assertNotIn('macna', r.data)  # MACNA belongs to the bank plan, not the profile
 
     def test_failed_checks_leave_the_profile_unverified(self):
         for kwargs, stage, code in (
@@ -191,49 +212,96 @@ class IdentityAPITests(TestCase):
 
 
 
-class MacnaAPITests(TestCase):
-    record = {'remain': {'iran': 100, 'bank': 200}, 'history': []}
+class CreditReportAPITests(TestCase):
+    report = {'creditScore': {'score': '675', 'risk': 'A2'}}
 
     def setUp(self):
         self.user = User.objects.create(username='09120000001', is_verified=True, national_code='0012345679')
         self.plan = BankRankCredit.objects.create(user=self.user, bank_rank='A')
+        self.url = f'/verification/credit-report/{self.plan.id}/'
         self.client = APIClient()
         self.client.force_authenticate(self.user)
 
-    def post(self, plan_id=None, **macna):
-        with patch.object(finnotech, 'macna_inquiry', **macna) as call:
-            r = self.client.post(f'/verification/macna/{plan_id or self.plan.id}/')
-        self.call = call
+    def call(self, method, url=None, body=None, **fakes):
+        """Run one request with fake Finnotech functions, e.g. credit_report=dict(return_value=...)."""
+        patches = [patch.object(finnotech, name, **answer) for name, answer in fakes.items()]
+        self.fakes = {name: p.start() for name, p in zip(fakes, patches)}
+        try:
+            r = getattr(self.client, method)(url or self.url, body, format='json')
+        finally:
+            for p in patches:
+                p.stop()
         self.plan.refresh_from_db()
         return r
 
-    def test_record_is_saved_on_the_bank_plan(self):
-        r = self.post(return_value=self.record)
-        self.call.assert_called_once_with('0012345679')
-        self.assertEqual((r.status_code, r.data['macna'], self.plan.macna), (200, self.record, self.record))
+    def consent(self):
+        return self.call('post', self.url + 'consent/', credit_consent_start={'return_value': 't1'})
 
-    def test_no_record(self):
-        self.assertEqual((self.post(return_value=None).status_code, self.plan.macna), (200, None))
+    def ask(self, otp='123', token=('user-token', 864000), assessment_id='a1'):
+        return self.call('post', body={'otp': otp}, credit_consent_token={'return_value': token},
+                         credit_report_start={'return_value': assessment_id})
 
-    def test_provider_failure_saves_nothing(self):
-        r = self.post(side_effect=finnotech.FinnotechError)
-        self.assertEqual((r.status_code, r.data['code'], self.plan.macna), (503, 'provider_unavailable', None))
+    def test_full_flow(self):
+        r = self.consent()
+        self.assertEqual(r.status_code, 202)
+        self.fakes['credit_consent_start'].assert_called_once_with('09120000001')
+        r = self.ask()
+        self.fakes['credit_consent_token'].assert_called_once_with('09120000001', '0012345679', '123', 't1')
+        self.fakes['credit_report_start'].assert_called_once_with('user-token', '0012345679', '09120000001')
+        self.assertEqual((r.status_code, self.plan.credit_assessment_id, r.data['credit_report']), (202, 'a1', None))
+        self.assertEqual(self.call('get', credit_report={'return_value': None}).status_code, 202)  # being prepared
+        self.fakes['credit_report'].assert_called_once_with('user-token', 'a1')
+        r = self.call('get', credit_report={'return_value': self.report})
+        self.assertEqual((r.status_code, r.data['credit_report'], self.plan.credit_report), (200, self.report, self.report))
+        r = self.call('get', credit_report={})
+        self.assertEqual(r.status_code, 200)  # saved: no new call
+        self.fakes['credit_report'].assert_not_called()
+
+    def test_code_without_consent_or_wrong(self):
+        r = self.ask()
+        self.assertEqual((r.status_code, r.data['code']), (400, 'consent_required'))
+        self.fakes['credit_consent_token'].assert_not_called()
+        self.consent()
+        r = self.ask(token=None)
+        self.assertEqual((r.status_code, r.data['code']), (400, 'wrong_code'))
+        self.fakes['credit_report_start'].assert_not_called()
+        self.assertEqual(self.ask().status_code, 202)  # the right code still works
+        r = self.ask()
+        self.assertEqual((r.status_code, r.data['code']), (400, 'consent_required'))  # the code works once
+
+    def test_mobile_mismatch(self):
+        self.consent()
+        r = self.ask(assessment_id=None)
+        self.assertEqual((r.status_code, r.data['code'], self.plan.credit_assessment_id),
+                         (400, 'mobile_national_code_mismatch', ''))
+
+    def test_poll_before_asking(self):
+        r = self.call('get', credit_report={})
+        self.assertEqual((r.status_code, r.data['code']), (400, 'not_requested'))
+        self.fakes['credit_report'].assert_not_called()
+
+    def test_provider_failure(self):
+        r = self.call('post', self.url + 'consent/', credit_consent_start={'side_effect': finnotech.FinnotechError})
+        self.assertEqual((r.status_code, r.data['code']), (503, 'provider_unavailable'))
 
     def test_only_own_pending_plan_and_no_paid_call_otherwise(self):
         other = BankRankCredit.objects.create(user=User.objects.create(username='09120000002'), bank_rank='B')
-        self.assertEqual(self.post(plan_id=other.id).status_code, 404)  # not mine
-        self.call.assert_not_called()
+        url = f'/verification/credit-report/{other.id}/'
+        r = self.call('post', url + 'consent/', credit_consent_start={})
+        self.assertEqual(r.status_code, 404)  # not mine
+        self.fakes['credit_consent_start'].assert_not_called()
+        self.assertEqual(self.call('get', url, credit_report={}).status_code, 404)
         BankRankCredit.objects.filter(pk=self.plan.pk).update(status='approved', credit_amount=1)
-        self.assertEqual(self.post().status_code, 400)  # decided
-        self.call.assert_not_called()
+        self.assertEqual(self.consent().status_code, 400)  # decided
+        self.fakes['credit_consent_start'].assert_not_called()
 
-    def test_limited_per_day(self):
+    def test_sms_limited_per_day(self):
         for _ in range(10):
-            self.assertEqual(self.post(return_value=None).status_code, 200)
-        self.assertEqual(self.post(return_value=None).status_code, 429)  # 11th paid lookup today
-        self.call.assert_not_called()
+            self.assertEqual(self.consent().status_code, 202)
+        self.assertEqual(self.consent().status_code, 429)
+        self.fakes['credit_consent_start'].assert_not_called()
 
     def test_verified_account_required(self):
         self.user.is_verified = False
         self.user.save()
-        self.assertEqual(self.post().status_code, 403)
+        self.assertEqual(self.consent().status_code, 403)

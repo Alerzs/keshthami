@@ -4,6 +4,10 @@ from rest_framework import serializers
 from auth_user.validators import normalize_digits, normalize_postal_code, validate_national_code
 
 
+class CreditOTPSerializer(serializers.Serializer):
+    otp = serializers.CharField(max_length=20, help_text='The code Finnotech texted the user.')
+
+
 class CheckErrorSerializer(serializers.Serializer):
     stage = serializers.CharField()
     code = serializers.CharField()
