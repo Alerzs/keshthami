@@ -325,3 +325,11 @@ class PlanSMSTests(TestCase):
     @override_settings(SMS_IR_PLAN_REJECTED_TEMPLATE_ID=0)
     def test_no_template_no_sms(self):
         self.assertEqual(self.sent(self.admin, 'patch', self.url, {'status': 'rejected'}), [])
+
+
+    def test_plan_submission_limited_per_day(self):
+        self.client.force_authenticate(self.farmer)
+        body = {'principal_amount': 1000, 'duration_months': 12, 'monthly_profit_percent': 2}
+        with patch('finance.notifications.send_template'):
+            codes = [self.client.post('/finance/plans/investment/', body, format='json').status_code for _ in range(21)]
+        self.assertEqual((codes[:20], codes[20]), ([201] * 20, 429))  # each plan sends a paid SMS

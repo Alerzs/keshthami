@@ -10,6 +10,7 @@ from rest_framework import generics, serializers
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
+from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 from auth_user.permissions import IsAdmin, IsVerified
@@ -79,8 +80,14 @@ class MyPlansView(APIView):
         return Response(plans_of(request, {'user': request.user}))
 
 
+class PlanCreateThrottle(UserRateThrottle):
+    scope = 'plan_create'
+    rate = '20/day'  # every new plan sends a paid SMS
+
+
 class PlanCreateView(APIView):
     permission_classes = [IsVerified]
+    throttle_classes = [PlanCreateThrottle]
 
     @extend_schema(
         summary='Submit a credit plan. Kind is investment, cooperative, product, or bank.',

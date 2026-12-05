@@ -71,6 +71,12 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'config.wsgi.application'
 
+# Shared by all gunicorn workers: throttle counts and Finnotech tokens.
+# The table is made by `createcachetable` (entrypoint.sh).
+CACHES = {
+    'default': {'BACKEND': 'django.core.cache.backends.db.DatabaseCache', 'LOCATION': 'cache_table'},
+}
+
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.postgresql',

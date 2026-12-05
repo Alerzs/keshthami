@@ -227,6 +227,12 @@ class MacnaAPITests(TestCase):
         self.assertEqual(self.post().status_code, 400)  # decided
         self.call.assert_not_called()
 
+    def test_limited_per_day(self):
+        for _ in range(10):
+            self.assertEqual(self.post(return_value=None).status_code, 200)
+        self.assertEqual(self.post(return_value=None).status_code, 429)  # 11th paid lookup today
+        self.call.assert_not_called()
+
     def test_verified_account_required(self):
         self.user.is_verified = False
         self.user.save()

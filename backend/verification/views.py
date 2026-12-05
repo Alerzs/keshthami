@@ -20,7 +20,13 @@ from .serializers import CheckErrorSerializer, IdentitySerializer
 
 
 class IdentityThrottle(UserRateThrottle):
+    scope = 'identity'  # own counter, separate from MACNA
     rate = '10/day'  # every attempt costs paid Finnotech calls
+
+
+class MacnaThrottle(UserRateThrottle):
+    scope = 'macna'
+    rate = '10/day'  # every call is a paid Finnotech lookup
 
 
 class IdentityView(APIView):
@@ -90,6 +96,7 @@ class MacnaView(APIView):
     while the plan is still pending.
     """
     permission_classes = [IsVerified]
+    throttle_classes = [MacnaThrottle]
 
     @extend_schema(
         summary='Fetch the MACNA financial record and save it on your pending bank plan.',

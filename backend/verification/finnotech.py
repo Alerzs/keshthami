@@ -91,8 +91,8 @@ def shahkar_matches(mobile, national_code):
 def legal_name(national_code, birth_date):
     """(first name, last name) of a national code, or None if not found.
 
-    `birth_date` is Jalali, as Finnotech expects it: 'yyyy/mm/dd', e.g. '1373/01/25'.
     """
+    
     result = _get(IDENTITY_SCOPE, 'kyc/v2/clients/{client_id}/identificationInquiry', nationalCode=national_code, birthDate=birth_date)
     if not result or not result.get('firstName'):
         return None
