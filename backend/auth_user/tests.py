@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.test import RequestFactory, TestCase
+from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -390,3 +390,23 @@ class AccountPermissionTests(TestCase):
     def test_non_admin_user_is_denied(self):
         user = User.objects.create(username='09120000005', is_superuser=True)
         self.assertFalse(IsAdmin().has_permission(self._request(user), object()))
+
+
+@override_settings(OTP_RESEND_SECONDS=0)  # no 60-second wait, to reach the daily limits
+class OTPThrottleTests(TestCase):
+    def send(self, phone, ip):
+        with patch('auth_user.views.send_otp'):
+            return APIClient().post(reverse('otp-send'), {'phone_number': phone, 'purpose': 'login'},
+                                    format='json', REMOTE_ADDR=ip).status_code
+
+    def test_each_number_gets_10_codes_a_day(self):
+        codes = [self.send(PHONE, f'10.0.0.{i}') for i in range(10)]
+        self.assertEqual(codes, [200] * 10)
+        self.assertEqual(self.send('+98' + PHONE[1:], '10.0.0.99'), 429)  # same number, other spelling and IP
+        self.assertEqual(self.send('09120000000', '10.0.0.99'), 200)  # other numbers are not affected
+
+    def test_each_ip_gets_20_codes_an_hour(self):
+        codes = [self.send(f'0912000{i:04d}', '10.0.0.1') for i in range(20)]
+        self.assertEqual(codes, [200] * 20)
+        self.assertEqual(self.send('09129999999', '10.0.0.1'), 429)  # a script texting many numbers
+        self.assertEqual(self.send('09129999999', '10.0.0.2'), 200)

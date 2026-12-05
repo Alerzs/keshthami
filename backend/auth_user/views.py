@@ -2,12 +2,14 @@ import logging
 from importlib import import_module
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
 from rest_framework import status
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import SimpleRateThrottle, UserRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -23,9 +25,42 @@ from .serializers import (
     UserSerializer,
 )
 from .sms import SMSError, send_otp
+from .validators import normalize_phone
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
+
+
+# ---------- throttles: every code is a paid SMS ----------
+
+class OTPSendIPThrottle(SimpleRateThrottle):
+    """Each IP: 20 codes an hour, so a script cannot text many numbers.
+
+    20, not fewer: many mobile users share one IP (carrier NAT).
+    """
+    scope = 'otp_send_ip'
+    rate = '20/hour'
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {'scope': self.scope, 'ident': self.get_ident(request)}
+
+
+class OTPSendPhoneThrottle(SimpleRateThrottle):
+    """Each mobile number: 10 codes a day (on top of the 60-second wait between codes)."""
+    scope = 'otp_send_phone'
+    rate = '10/day'
+
+    def get_cache_key(self, request, view):
+        try:  # the same number written differently (+98, Persian digits) counts once
+            phone = normalize_phone(request.data.get('phone_number', ''))
+        except (DjangoValidationError, AttributeError):
+            return None  # not a mobile number: the serializer rejects it
+        return self.cache_format % {'scope': self.scope, 'ident': phone}
+
+
+class PhoneChangeThrottle(UserRateThrottle):
+    scope = 'phone_change'
+    rate = '10/day'  # a verified account's new number is checked with paid Shahkar
 
 
 def token_pair(user):
@@ -63,6 +98,7 @@ def deliver_otp(phone, purpose, *, user_id=None):
 
 class SendOTPView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [OTPSendIPThrottle, OTPSendPhoneThrottle]
 
     @extend_schema(
         summary="Send a one-time code for login or a mobile number change.",
@@ -174,6 +210,7 @@ def require_shahkar_match(phone, national_code):
 
 class PhoneChangeView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [PhoneChangeThrottle]
 
     @extend_schema(
         summary="Change the mobile number using the one-time code sent to the new number.",

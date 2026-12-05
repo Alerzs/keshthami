@@ -23,8 +23,8 @@ from .models import (
 from .serializers import DocumentSerializer, InstallmentSerializer, PaymentSerializer, plan_serializer
 
 PLANS = {
-    'investment': (InvestmentCredit, ['principal_amount', 'duration_months', 'monthly_profit_percent',
-                                    'birth_certificate_image', 'national_id_card_image'], ['investment_start_date']),
+    'investment': (InvestmentCredit, ['principal_amount', 'duration_months', 'monthly_profit_percent'],
+                   ['investment_start_date']),
     'cooperative': (CooperativeCultivationCredit, ['crop_name', 'land_address', 'land_area', 'harvest_share_percent'], ['agronomist']),
     'product': (ProductCredit, ['crop_name', 'land_address', 'land_area', 'quantity', 'unit'], ['agronomist']),
     'bank': (BankRankCredit, ['bank_rank', 'birth_certificate_image', 'national_id_card_image'], []),
@@ -37,10 +37,14 @@ BANK_EXTRA = {'documents': DocumentSerializer(many=True, read_only=True), 'credi
               'credit_report_pdf': serializers.FileField(read_only=True)}
 
 
-@lru_cache  # build each serializer class once, not on every request
 def get_plan(kind, admin=False):
     if kind not in PLANS:
         raise NotFound('Unknown plan type.')
+    return build_plan(kind, bool(admin))  # one cache key per (kind, admin), however it is called
+
+
+@lru_cache  # build each serializer class once, not on every request
+def build_plan(kind, admin):
     model, user_fields, admin_fields = PLANS[kind]
     extra = BANK_EXTRA if kind == 'bank' else None
     return model, plan_serializer(model, user_fields, admin_fields, admin, extra)
@@ -53,12 +57,12 @@ def admin_plans(model):
     return model.objects.all()
 
 
-def plans_of(request, queryset_filter, admin=False):
+def plans_of(request, queryset_filter):
     """All plans grouped by type, e.g. {"investment": [...], "bank": [...]}."""
     data = {}
     for kind in PLANS:
-        model, serializer = get_plan(kind, admin)
-        plans = (admin_plans(model) if admin else model.objects).filter(**queryset_filter).order_by('-id')
+        model, serializer = get_plan(kind)
+        plans = model.objects.filter(**queryset_filter).order_by('-id')
         if kind == 'bank':
             plans = plans.prefetch_related('documents')
         data[kind] = serializer(plans, many=True, context={'request': request}).data
@@ -71,8 +75,8 @@ def any_plan(name, admin=False):
     )
 
 
-def plans_by_kind(name, admin=False):
-    return inline_serializer(name, fields={kind: get_plan(kind, admin)[1](many=True) for kind in PLANS})
+def plans_by_kind(name):
+    return inline_serializer(name, fields={kind: get_plan(kind)[1](many=True) for kind in PLANS})
 
 
 # ---------- verified user ----------
@@ -198,8 +202,6 @@ class MySummaryView(APIView):
 
 # files a user may download: (model, file field, path to the owner)
 PRIVATE_FILES = [
-    (InvestmentCredit, 'birth_certificate_image', 'user'),
-    (InvestmentCredit, 'national_id_card_image', 'user'),
     (BankRankCredit, 'birth_certificate_image', 'user'),
     (BankRankCredit, 'national_id_card_image', 'user'),
     (BankRankCredit, 'credit_report_pdf', 'user'),
@@ -244,16 +246,29 @@ def user_filter(request, field='user_id'):
     return {field: user}
 
 
-class AdminPlansView(APIView):
-    permission_classes = [IsAdmin]
+class AdminPlanPage(PageNumberPagination):
+    """Admin plans come 50 per page: ?page=2 for the next ones."""
+    page_size = 50
 
-    @extend_schema(
-        summary='List all credit plans, optionally filtered by user id.',
-        description='A bank plan shows up only after its credit report is ready.',
-        responses={200: plans_by_kind('AdminPlans', admin=True)},
-    )
-    def get(self, request):
-        return Response(plans_of(request, user_filter(request), admin=True))
+
+@extend_schema(
+    summary='List credit plans of one type, optionally filtered by user id.',
+    description='A bank plan shows up only after its credit report is ready.',
+    responses={200: any_plan('AdminPlan', admin=True)},
+)
+class AdminPlanListView(generics.ListAPIView):
+    permission_classes = [IsAdmin]
+    pagination_class = AdminPlanPage
+
+    def get_serializer_class(self):
+        if getattr(self, 'swagger_fake_view', False):  # schema generation: no kind in the URL
+            return get_plan('investment', admin=True)[1]
+        return get_plan(self.kwargs['kind'], admin=True)[1]
+
+    def get_queryset(self):
+        model = get_plan(self.kwargs['kind'], admin=True)[0]  # 404 for an unknown type
+        plans = admin_plans(model).filter(**user_filter(self.request)).order_by('-id')
+        return plans.prefetch_related('documents') if model is BankRankCredit else plans
 
 
 class AdminPlanUpdateView(APIView):

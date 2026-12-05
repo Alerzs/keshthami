@@ -4,8 +4,7 @@ from rest_framework import serializers
 from auth_user.validators import normalize_digits, normalize_postal_code, validate_national_code
 
 
-class CreditOTPSerializer(serializers.Serializer):
-    otp = serializers.CharField(max_length=20, help_text='The code Finnotech texted the user.')
+class CreditReportSerializer(serializers.Serializer):
     output = serializers.ChoiceField(['json', 'pdf'], default='json',
                                      help_text='json: saved in credit_report. pdf: saved as the file credit_report_pdf.')
 

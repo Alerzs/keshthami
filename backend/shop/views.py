@@ -10,6 +10,7 @@ from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.generics import ListAPIView, RetrieveAPIView
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -27,9 +28,15 @@ from .serializers import (
 )
 
 
+class ProductPage(PageNumberPagination):
+    """Products come 20 per page: ?page=2 for the next ones."""
+    page_size = 20
+
+
 @extend_schema(summary='List active products.')
 class ProductListView(ListAPIView):
     permission_classes = (AllowAny,)
+    pagination_class = ProductPage
     serializer_class = ProductSerializer
     queryset = Product.objects.filter(is_active=True).order_by("pk")
 

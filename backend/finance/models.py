@@ -36,8 +36,6 @@ class InvestmentCredit(models.Model):
     duration_months = models.PositiveSmallIntegerField(_('duration (months)'))
     investment_start_date = models.DateField(_('investment start date'), null=True, blank=True)
     monthly_profit_percent = models.DecimalField(_('monthly profit percent'), max_digits=5, decimal_places=2)
-    birth_certificate_image = models.FileField(_('birth certificate image'), upload_to='finance/investment_credits/birth_certificates/%Y/%m/', blank=True)
-    national_id_card_image = models.FileField(_('national ID card image'), upload_to='finance/investment_credits/national_id_cards/%Y/%m/', blank=True)
 
     class Meta:
         verbose_name = _('investment-backed credit')

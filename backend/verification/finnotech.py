@@ -1,4 +1,4 @@
-"""Finnotech client: Shahkar (mobile + national code), legal name, postal address.
+"""Finnotech client: Shahkar (mobile + national code), legal name, postal address, credit report.
 
 Built from the Finnotech OpenAPI. Settings come from .env and stay empty until the
 account is issued. Every function either returns an answer or raises FinnotechError:
@@ -24,16 +24,16 @@ logger = logging.getLogger(__name__)
 SHAHKAR_SCOPE = 'facility:shahkar:get'
 IDENTITY_SCOPE = 'kyc:identification-inquiry:get'
 POSTAL_SCOPE = 'ecity:cc-postal-code-inquiry:get'
-# Credit report: needs the user's own permission (a code Finnotech texts them).
-CREDIT_SUBMIT_SCOPE = 'credit:assessment-submit-json:post'
-CREDIT_SUBMIT_PDF_SCOPE = 'credit:assessment-submit-pdf:post'  # the same report as a PDF file
-CREDIT_RESULT_SCOPE = 'credit:assessment-inquiry:get'
-# All in one SMS, so the user can choose JSON or PDF; confirm with Finnotech that both are enabled.
-CREDIT_SCOPES = f'{CREDIT_SUBMIT_SCOPE},{CREDIT_SUBMIT_PDF_SCOPE},{CREDIT_RESULT_SCOPE}'
+CREDIT_SUBMIT_SCOPES = {'json': 'credit:cc-assessment-submit-json:post', 'pdf': 'credit:cc-assessment-submit-pdf:post'}
+CREDIT_RESULT_SCOPE = 'credit:cc-assessment-inquiry:get'
 
 
 class FinnotechError(Exception):
     """Finnotech is unavailable or rejected our credentials (not the user's data)."""
+
+
+class CreditReportFailed(Exception):
+    """Finnotech could not make this credit report (FAILED or unknown id); a new one can be asked for."""
 
 
 def _call(url, method='GET', headers=None, body=None):
@@ -42,7 +42,7 @@ def _call(url, method='GET', headers=None, body=None):
     request = Request(url, data=data, method=method,
                       headers={'Content-Type': 'application/json', 'Accept': 'application/json', **(headers or {})})
     try:
-        with urlopen(request, timeout=15) as response:
+        with urlopen(request, timeout=6) as response:  # identity makes up to 6 calls in a row: keep each short
             return response.status, json.loads(response.read() or b'{}')
     except HTTPError as exc:
         try:
@@ -54,18 +54,14 @@ def _call(url, method='GET', headers=None, body=None):
         raise FinnotechError('Finnotech is unavailable.') from exc
 
 
-def _basic():
-    """Our app's own login to Finnotech (client id and secret)."""
-    auth = base64.b64encode(f'{settings.FINNOTECH_CLIENT_ID}:{settings.FINNOTECH_CLIENT_SECRET}'.encode()).decode()
-    return {'Authorization': f'Basic {auth}'}
-
-
 def _token(scope):
     """Client-credentials token for one scope, cached until shortly before it expires."""
     token = cache.get(f'finnotech-token:{scope}')
     if token:
         return token
-    status, body = _call(f'{settings.FINNOTECH_BASE_URL}/dev/v2/oauth2/token', method='POST', headers=_basic(),
+    auth = base64.b64encode(f'{settings.FINNOTECH_CLIENT_ID}:{settings.FINNOTECH_CLIENT_SECRET}'.encode()).decode()
+    status, body = _call(f'{settings.FINNOTECH_BASE_URL}/dev/v2/oauth2/token', method='POST',
+                         headers={'Authorization': f'Basic {auth}'},
                          body={'grant_type': 'client_credentials', 'nid': settings.FINNOTECH_NID,
                                'scopes': scope})
     result = body.get('result') or {}
@@ -77,18 +73,18 @@ def _token(scope):
     return result['value']
 
 
-def _send(scope, path, method='GET', body=None, token=None, **params):
+def _send(scope, path, method='GET', body=None, wrong=(400, 404), **params):
     """Call a client operation. Returns the JSON body, or None when Finnotech says the data is wrong.
 
-    `token` is a user's own token; without it our app's token for `scope` is used.
+    `wrong`: the status codes that mean "the input was checked and is wrong / not found".
     """
     url = f'{settings.FINNOTECH_BASE_URL}/{path.format(client_id=settings.FINNOTECH_CLIENT_ID)}?{urlencode(params)}'
-    status, data = _call(url, method=method, headers={'Authorization': f'Bearer {token or _token(scope)}'}, body=body)
+    status, data = _call(url, method=method, headers={'Authorization': f'Bearer {_token(scope)}'}, body=body)
     if status == 200:
         return data
-    if status in (400, 404):  # the input was checked and is wrong / not found
+    if status in wrong:
         return None
-    if status in (401, 403) and not token:
+    if status in (401, 403):
         cache.delete(f'finnotech-token:{scope}')  # get a fresh token next time
     logger.warning('Finnotech %s answered %s: %s', path, status, data)
     raise FinnotechError('Finnotech could not answer.')
@@ -112,10 +108,7 @@ def shahkar_matches(mobile, national_code):
 
 
 def legal_name(national_code, birth_date):
-    """(first name, last name) of a national code, or None if not found.
-
-    """
-    
+    """(first name, last name) of a national code, or None if not found. `birth_date`: Jalali 'yyyy/mm/dd'."""
     result = _get(IDENTITY_SCOPE, 'kyc/v2/clients/{client_id}/identificationInquiry', nationalCode=national_code, birthDate=birth_date)
     if not result or not result.get('firstName'):
         return None
@@ -128,68 +121,30 @@ def postal_address(postal_code):
     return (result or {}).get('address') or None
 
 
+# ---------- credit report (financial rank): two steps, Finnotech prepares it in between ----------
 
-# ---------- credit report: the user's permission (SMS), then two steps ----------
-
-def credit_consent_start(mobile):
-    """Finnotech texts the user a code to allow their credit report. Returns the trackId."""
-    url = f'{settings.FINNOTECH_BASE_URL}/dev/v2/oauth2/authorize?' + urlencode({
-        'client_id': settings.FINNOTECH_CLIENT_ID, 'response_type': 'code', 'redirect_uri': settings.FINNOTECH_REDIRECT_URI,
-        'scope': CREDIT_SCOPES, 'mobile': mobile, 'auth_type': 'SMS'})
-    status, data = _call(url, headers=_basic())
-    track_id = (data.get('result') or {}).get('trackId')
-    if status != 200 or not track_id:
-        logger.warning('Finnotech consent SMS failed (%s): %s', status, data)
-        raise FinnotechError('Could not send the consent SMS.')
-    return track_id
-
-
-def credit_consent_token(mobile, national_code, otp, track_id):
-    """The user's code -> their own token: (token, lifetime in seconds), or None if the code is wrong or expired.
-
-    Finnotech makes the token; the code alone cannot call the report and works once, for 3 minutes.
-    """
-    base = f'{settings.FINNOTECH_BASE_URL}/dev/v2/oauth2'
-    status, data = _call(f'{base}/verify/sms', method='POST', headers=_basic(),
-                         body={'mobile': mobile, 'otp': otp, 'nid': national_code, 'trackId': track_id})
-    code = (data.get('result') or {}).get('code')
-    if status in (200, 400, 404) and not code:  # wrong or expired code
-        return None
-    if status != 200:
-        logger.warning('Finnotech consent check failed (%s): %s', status, data)
-        raise FinnotechError('Could not check the consent code.')
-    status, data = _call(f'{base}/token', method='POST', headers=_basic(), body={
-        'grant_type': 'authorization_code', 'code': code, 'auth_type': 'SMS', 'redirect_uri': settings.FINNOTECH_REDIRECT_URI})
-    result = data.get('result') or {}
-    if status != 200 or not result.get('value'):
-        logger.warning('Finnotech user token failed (%s): %s', status, data)
-        raise FinnotechError('Could not get the user token.')
-    return result['value'], int(result.get('lifeTime', 0)) // 1000  # milliseconds -> seconds
-
-
-def credit_report_start(token, national_code, mobile, output='json'):
-    """Step 1: ask for the credit report (prepared in the background), as 'json' or 'pdf'.
+def credit_report_start(national_code, mobile, output='json'):
+    """Step 1: ask for the credit report, as 'json' or 'pdf'.
 
     Returns its assessmentId, or None if the mobile is not registered to the national code.
     """
-    scope = {'json': CREDIT_SUBMIT_SCOPE, 'pdf': CREDIT_SUBMIT_PDF_SCOPE}[output]
-    data = _send(scope, f'credit/v2/clients/{{client_id}}/assessmentSubmit/{output}', method='POST',
-                 body={'nationalCode': national_code, 'mobileNumber': mobile}, token=token)
+    data = _send(CREDIT_SUBMIT_SCOPES[output], f'credit/v2/clients/{{client_id}}/ccAssessmentSubmit/{output}',
+                 method='POST', body={'nationalCode': national_code, 'mobileNumber': mobile})
     return (data or {}).get('assessmentId')
 
 
-def credit_report(token, assessment_id):
-    """Step 2: the report, or None while it is still being prepared.
-
-    JSON report: `creditScore`, facility totals, ... PDF report: {'contentBase64': ...}.
-    """
-    data = _send(CREDIT_RESULT_SCOPE, 'credit/v2/clients/{client_id}/assessmentInquiry', token=token,
-                 assessmentId=assessment_id) or {}
-    if data.get('status') == 'IN_PROGRESS':
+def credit_report(assessment_id):
+    """Step 2: the report once ready: a dict (json) or the PDF file's bytes. None while it is being prepared."""
+    data = _send(CREDIT_RESULT_SCOPE, 'credit/v2/clients/{client_id}/ccAssessmentInquiry',
+                 wrong=(400, 404, 422), assessmentId=assessment_id)  # 422 = FAILED
+    status = (data or {}).get('status')
+    if status == 'IN_PROGRESS':
         return None
-    if data.get('status') == 'DONE' and data.get('outputType') != 'pdf':
-        return data.get('data') or {}
-    if data.get('status') == 'DONE' and data.get('contentBase64'):
-        return {'contentBase64': data['contentBase64']}
-    logger.warning('Finnotech credit report %s answered: %s', assessment_id, data)
-    raise FinnotechError('The credit report failed.')  # unknown id or FAILED
+    if status != 'DONE':
+        logger.warning('Finnotech credit report %s failed: %s', assessment_id, data)
+        raise CreditReportFailed('Finnotech could not make the credit report.')
+    if data.get('outputType') == 'pdf':
+        if not data.get('contentBase64'):
+            raise FinnotechError('The PDF report came without its file.')  # temporary: ask again later
+        return base64.b64decode(data['contentBase64'])
+    return data.get('data') or {}

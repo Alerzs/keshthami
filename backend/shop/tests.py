@@ -38,13 +38,21 @@ class ShopAPITests(APITestCase):
         response = self.client.get(reverse('shop:product-list'))
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual([item['id'] for item in response.data], [self.product.pk])
+        self.assertEqual([item['id'] for item in response.data['results']], [self.product.pk])
         self.assertEqual(self.client.get(reverse('shop:product-detail', args=[self.product.pk])).data['price'], '101')
         self.assertEqual(
             self.client.get(reverse('shop:product-detail', args=[inactive.pk])).status_code,
             status.HTTP_404_NOT_FOUND,
         )
         self.assertEqual(self.client.get(self.cart_url).status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_catalog_comes_20_per_page(self):
+        Product.objects.bulk_create(Product(name=f'P{i}', price=10) for i in range(20))  # 21 with setUp's
+
+        first = self.client.get(reverse('shop:product-list'))
+
+        self.assertEqual((first.data['count'], len(first.data['results'])), (21, 20))
+        self.assertEqual(len(self.client.get(first.data['next']).data['results']), 1)
 
     def test_cart_sets_quantity_and_is_private(self):
         self.client.force_authenticate(self.user)

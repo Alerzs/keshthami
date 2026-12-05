@@ -74,7 +74,12 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Shared by all gunicorn workers: throttle counts and Finnotech tokens.
 # The table is made by `createcachetable` (entrypoint.sh).
 CACHES = {
-    'default': {'BACKEND': 'django.core.cache.backends.db.DatabaseCache', 'LOCATION': 'cache_table'},
+    'default': {
+        'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+        'LOCATION': 'cache_table',
+        # Default is 300: past it, Django deletes a third of the rows, throttle counters included.
+        'OPTIONS': {'MAX_ENTRIES': 1000},
+    },
 }
 
 DATABASES = {
@@ -85,6 +90,8 @@ DATABASES = {
         'PASSWORD': env('POSTGRES_PASSWORD', default='1023'),
         'HOST': env('POSTGRES_HOST', default='localhost'),
         'PORT': env('POSTGRES_PORT', default='5432'),
+        'CONN_MAX_AGE': env.int('CONN_MAX_AGE', default=60), 
+        'CONN_HEALTH_CHECKS': True,
         'OPTIONS': {
             'connect_timeout': 5,
         },
@@ -168,8 +175,6 @@ FINNOTECH_BASE_URL = env('FINNOTECH_BASE_URL', default='https://api.finnotech.ir
 FINNOTECH_CLIENT_ID = env('FINNOTECH_CLIENT_ID', default='')
 FINNOTECH_CLIENT_SECRET = env('FINNOTECH_CLIENT_SECRET', default='')
 FINNOTECH_NID = env('FINNOTECH_NID', default='')
-# Must match the redirect address registered for our app in the Finnotech console (credit report SMS).
-FINNOTECH_REDIRECT_URI = env('FINNOTECH_REDIRECT_URI', default='https://keshthami.ir/')
 OTP_LENGTH = 5
 OTP_TTL_SECONDS = 120
 OTP_RESEND_SECONDS = 60

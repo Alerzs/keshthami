@@ -89,10 +89,10 @@ class FinanceAPITests(TestCase):
         plan = BankRankCredit.objects.create(user=self.farmer, bank_rank='A')
         self.login(self.admin)
         url = f'/finance/admin/plans/bank/{plan.id}/'
-        self.assertEqual(self.client.get('/finance/admin/plans/').data['bank'], [])  # report not ready yet
+        self.assertEqual(self.client.get('/finance/admin/plans/bank/').data['results'], [])  # report not ready yet
         self.assertEqual(self.client.patch(url, {'status': 'rejected'}, format='json').status_code, 404)
         BankRankCredit.objects.filter(pk=plan.pk).update(credit_report_pdf='finance/report.pdf')  # PDF also counts
-        self.assertEqual(len(self.client.get('/finance/admin/plans/').data['bank']), 1)
+        self.assertEqual(self.client.get('/finance/admin/plans/bank/').data['count'], 1)
         self.assertEqual(self.client.patch(url, {'status': 'rejected'}, format='json').status_code, 200)
 
     def test_bank_and_investment_can_be_rejected_with_missing_documents(self):
@@ -187,9 +187,20 @@ class FinanceAPITests(TestCase):
         self.assertEqual(InvestmentCredit.objects.get().credit_amount, 1200)  # unchanged
         self.assertEqual(self.client.patch(url, {'credit_amount': 1500}, format='json').status_code, 200)
 
+    def test_admin_plan_list_is_paginated_per_type(self):
+        for _ in range(51):
+            InvestmentCredit.objects.create(user=self.farmer, principal_amount=1000, duration_months=12,
+                                            monthly_profit_percent=1)
+        self.login(self.admin)
+        first = self.client.get('/finance/admin/plans/investment/')
+        self.assertEqual((first.data['count'], len(first.data['results'])), (51, 50))
+        self.assertEqual(len(self.client.get(first.data['next']).data['results']), 1)
+        self.assertEqual(self.client.get('/finance/admin/plans/cooperative/').data['count'], 0)
+        self.assertEqual(self.client.get('/finance/admin/plans/unknown/').status_code, 404)
+
     def test_bad_user_filter_gives_400(self):
         self.login(self.admin)
-        for url in ['/finance/admin/plans/', '/finance/admin/payments/', '/finance/admin/installments/']:
+        for url in ['/finance/admin/plans/bank/', '/finance/admin/payments/', '/finance/admin/installments/']:
             self.assertEqual(self.client.get(url + '?user=abc').status_code, 400)
             self.assertEqual(self.client.get(url + f'?user={self.farmer.id}').status_code, 200)
 
@@ -252,12 +263,21 @@ class FinanceAPITests(TestCase):
         self.assertEqual(self.client.get(link).status_code, 404)  # someone else
 
     @override_settings(MEDIA_ROOT=tempfile.mkdtemp())
-    def test_investment_files_can_be_downloaded(self):
+    def test_bank_identity_files_can_be_downloaded(self):
+        self.login(self.farmer)
+        body = {'bank_rank': 'A', 'national_id_card_image': SimpleUploadedFile('id.jpg', b'img')}
+        link = self.client.post('/finance/plans/bank/', body).data['national_id_card_image']
+        self.assertEqual(self.client.get(link.replace('http://testserver', '')).status_code, 200)
+
+    @override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+    def test_investment_plan_has_no_identity_images(self):
         self.login(self.farmer)
         body = {'principal_amount': 1000, 'duration_months': 12, 'monthly_profit_percent': 2,
                 'national_id_card_image': SimpleUploadedFile('id.jpg', b'img')}
-        link = self.client.post('/finance/plans/investment/', body).data['national_id_card_image']
-        self.assertEqual(self.client.get(link.replace('http://testserver', '')).status_code, 200)
+        r = self.client.post('/finance/plans/investment/', body)
+        self.assertEqual(r.status_code, 201)
+        self.assertNotIn('national_id_card_image', r.data)
+        self.assertNotIn('birth_certificate_image', r.data)
 
     def test_payment_completes_when_all_installments_paid(self):
         self.create_payment()
@@ -288,7 +308,7 @@ class FinanceAPITests(TestCase):
 
     def test_farmer_cannot_use_admin_endpoints(self):
         self.login(self.farmer)
-        self.assertEqual(self.client.get('/finance/admin/plans/').status_code, 403)
+        self.assertEqual(self.client.get('/finance/admin/plans/investment/').status_code, 403)
 
 
 @override_settings(SMS_IR_PLAN_REGISTERED_TEMPLATE_ID=11, SMS_IR_PLAN_APPROVED_TEMPLATE_ID=12,
@@ -307,7 +327,8 @@ class PlanSMSTests(TestCase):
     def sent(self, user, method, url, body):
         """Run one request; return the SMS sent after the commit."""
         self.client.force_authenticate(user)
-        with patch('finance.notifications.send_template') as send, self.captureOnCommitCallbacks(execute=True):
+        with patch('finance.notifications.send_template') as send, self.captureOnCommitCallbacks(execute=True), \
+                patch('finance.notifications._in_background', side_effect=lambda send_sms: send_sms()):  # no thread
             getattr(self.client, method)(url, body, format='json')
         return [c.args for c in send.call_args_list]
 

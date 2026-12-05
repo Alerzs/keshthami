@@ -56,7 +56,7 @@ A missing token on a protected operation or an invalid token on a JWT-enabled op
 
 | Operation | What to send or expect |
 | --- | --- |
-| `GET /shop/products/` | Lists active products. Copy a product `id` for the cart request. |
+| `GET /shop/products/` | Lists active products, 20 per page (`?page=2`); the list is in `results`. Copy a product `id` for the cart request. |
 | `PUT /shop/cart/items/{product_id}/` | Send `{"quantity": 2}` to set the final quantity to two. Expect `201` for a new line or `200` for an update. |
 | `GET /shop/cart/` | Shows the authenticated account's cart and quantities. |
 | `DELETE /shop/cart/items/{product_id}/` | Removes the line from the cart and returns `204`. |
