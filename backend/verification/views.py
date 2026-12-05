@@ -14,6 +14,8 @@ from finance.views import get_plan, my_pending_plan
 
 from . import finnotech
 from .exceptions import CheckFailed
+from .identity import check_identity, require_pending_identity
+from .models import IdentityProgress
 from .serializers import CheckErrorSerializer, IdentitySerializer
 
 
@@ -27,6 +29,7 @@ class IdentityView(APIView):
 
     @extend_schema(
         summary='Verify identity with Shahkar, legal name and postal address.',
+        description='Retry with the same details to reuse successful checks for up to 24 hours.',
         request=IdentitySerializer,
         responses={
             200: UserSerializer,
@@ -45,48 +48,31 @@ class IdentityView(APIView):
         },
     )
     def post(self, request):
-        if request.user.is_verified:  # identity is set once; avoids paid Finnotech calls
-            raise CheckFailed('account', 'already_verified', 'This account is already verified.')
+        mobile = request.user.username
+        require_pending_identity(request.user, mobile)
         serializer = IdentitySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         national_code, postal_code, birth_date = data['national_code'], data['postal_code'], data['birth_date']
-        mobile = request.user.username
 
         other_users = User.objects.filter(national_code=national_code).exclude(pk=request.user.pk)
         if other_users.exists():
             raise CheckFailed('account', 'national_code_in_use', 'This national code belongs to another account.')
-        try:
-            stage = 'shahkar'
-            if not finnotech.shahkar_matches(mobile, national_code):
-                raise CheckFailed(
-                    stage, 'mobile_national_code_mismatch', 'This mobile number is not registered to this national code.',
-                )
-            stage = 'identity'
-            name = finnotech.legal_name(national_code, birth_date.strftime('%Y/%m/%d'))
-            if not name:
-                raise CheckFailed(stage, 'identity_not_found', 'No person found with this national code and birth date.')
-            stage = 'postal_address'
-            address = finnotech.postal_address(postal_code)
-            if not address:
-                raise CheckFailed(stage, 'postal_address_not_found', 'No address found for this postal code.')
-        except finnotech.FinnotechError as exc:
-            raise CheckFailed(
-                stage, 'provider_unavailable', 'Verification service is unavailable. Try again later.', status_code=503,
-            ) from exc
+        name, address = check_identity(request.user, national_code, birth_date, postal_code)
 
         try:
             with transaction.atomic():
+                # Wait for an in-flight check before saving the account and clearing progress.
+                progress = IdentityProgress.objects.select_for_update().filter(user_id=request.user.pk).first()
                 user = User.objects.select_for_update().get(pk=request.user.pk)
-                if user.is_verified:
-                    raise CheckFailed('account', 'already_verified', 'This account is already verified.')
-                if user.username != mobile:  # the mobile changed while Finnotech was checking the old one
-                    raise CheckFailed('account', 'mobile_changed', 'Your mobile number changed. Try again.')
+                require_pending_identity(user, mobile)
                 user.national_code, user.postal_code, user.address = national_code, postal_code, address
                 user.first_name, user.last_name = name
                 user.birth_date = birth_date.togregorian()
                 user.is_verified, user.verified_at = True, timezone.now()
                 user.save()
+                if progress:
+                    progress.delete()
         except IntegrityError as exc:
             if other_users.exists():
                 raise CheckFailed(

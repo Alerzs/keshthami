@@ -1,14 +1,16 @@
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import patch
 
 from django.core.cache import cache
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from auth_user.models import User
 from finance.models import BankRankCredit
 
 from . import finnotech
+from .models import IdentityProgress
 
 TOKEN = (200, {'status': 'DONE', 'result': {'value': 'tok', 'lifeTime': 864000000}})
 
@@ -100,7 +102,7 @@ class IdentityAPITests(TestCase):
         self.assertIsNotNone(u.verified_at)
         self.assertNotIn('macna', r.data)  # MACNA belongs to the bank plan, not the profile
 
-    def test_failed_checks_save_nothing(self):
+    def test_failed_checks_leave_the_profile_unverified(self):
         for kwargs, stage, code in (
             ({'shahkar': False}, 'shahkar', 'mobile_national_code_mismatch'),
             ({'name': None}, 'identity', 'identity_not_found'),
@@ -111,21 +113,53 @@ class IdentityAPITests(TestCase):
             self.assertTrue(r.data['detail'])
             self.assert_unchanged()
 
-    def test_provider_failure_identifies_the_stage(self):
-        prior_answers = []
-        for stage, successful_result in (
-            ('shahkar', {'isValid': True}),
-            ('identity', {'firstName': 'Ali', 'lastName': 'Ahmadi'}),
-            ('postal_address', {'address': 'Tehran, Azadi St.'}),
+    def test_provider_failure_identifies_the_stage_and_resumes(self):
+        for stage, answers in (
+            ('shahkar', []),
+            ('identity', [TOKEN, done({'isValid': True})]),
+            ('postal_address', [TOKEN, done({'firstName': 'Ali', 'lastName': 'Ahmadi'})]),
         ):
             with self.subTest(stage=stage):
                 cache.clear()
-                with patch.object(finnotech, '_call', side_effect=[*prior_answers, (503, {})]):
+                with patch.object(finnotech, '_call', side_effect=[*answers, (503, {})]) as call:
                     r = self.client.post(self.url, self.body, format='json')
                 self.assertEqual((r.status_code, r.data['stage'], r.data['code']), (503, stage, 'provider_unavailable'))
                 self.assertTrue(r.data['detail'])
                 self.assert_unchanged()
-                prior_answers.extend([TOKEN, done(successful_result)])
+                self.assertEqual(call.call_count, len(answers) + 1)
+
+        with patch.object(finnotech, '_call', side_effect=[TOKEN, done({'address': 'Tehran, Azadi St.'})]) as call:
+            r = self.client.post(self.url, {**self.body, 'national_code': '0012345679'}, format='json')
+        self.assertEqual((r.status_code, r.data['is_verified']), (200, True))
+        self.assertEqual(call.call_count, 2)
+        self.assertIn('/postalCode?', call.call_args.args[0])
+        self.assertFalse(IdentityProgress.objects.filter(user=self.user).exists())
+
+    def test_retry_rechecks_a_corrected_birth_date(self):
+        self.assertEqual(self.post(address=None).status_code, 400)
+
+        r = self.post(body={**self.body, 'birth_date': '1373/01/26'}, name=('Sara', 'Ahmadi'))
+
+        self.assertEqual((r.status_code, r.data['first_name']), (200, 'Sara'))
+        self.calls[0].assert_not_called()
+        self.calls[1].assert_called_once_with('0012345679', '1373/01/26')
+
+    def test_retry_rechecks_the_current_mobile(self):
+        self.assertEqual(self.post(address=None).status_code, 400)
+        self.user.username = '09120000002'
+        self.user.save(update_fields=['username'])
+
+        self.assertEqual(self.post().status_code, 200)
+        self.calls[0].assert_called_once_with('09120000002', '0012345679')
+        self.calls[1].assert_not_called()
+
+    def test_retry_rechecks_expired_results(self):
+        with patch('verification.identity.timezone.now', return_value=timezone.now() - timedelta(hours=25)):
+            self.assertEqual(self.post(address=None).status_code, 400)
+
+        self.assertEqual(self.post().status_code, 200)
+        self.calls[0].assert_called_once()
+        self.calls[1].assert_called_once()
 
     def test_bad_input(self):
         for field, value in (('national_code', '0012345678'), ('postal_code', '123'), ('birth_date', '1373-01-25'),

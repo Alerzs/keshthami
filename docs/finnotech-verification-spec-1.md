@@ -42,7 +42,7 @@ The current database contains test accounts only. No legacy re-verification proc
 | App | Owns |
 | --- | --- |
 | `auth_user` (existing) | `User` and `OTP` models and their migrations, login OTP, profile (`/auth/me/`), phone change, and the SMS.ir sender in `sms.py`. |
-| `verification` (new) | The Finnotech client (`finnotech.py`: token, Shahkar, identity inquiry, postal code) and the identity verification endpoint. It has no models of its own; it updates `User`. |
+| `verification` (new) | The Finnotech client (`finnotech.py`: token, Shahkar, identity inquiry, postal code), the identity verification endpoint, and `IdentityProgress` for successful checks awaiting final verification. |
 | `finance` (existing) | Plans, plan edit, admin decisions, and the plan SMS notifications. |
 
 Shared functions, so the two people below can work in parallel:
@@ -61,7 +61,7 @@ Paths marked **New** are proposed routes for the existing Django API. Request fi
 | `POST /auth/otp/send/` | Update | Send OTPs through SMS.ir. Accept `phone_number` and one of `login`, `password_set`, or `phone_change` as `purpose`. For `phone_change`, require a valid access token, use `phone_number` as the new target, and bind the challenge to the signed-in account and target number. |
 | `POST /auth/otp/login/` | Existing | After successfully consuming a login OTP, create or load the user and return the normal token pair with the user profile. |
 | `GET /auth/me/` | Update | Return the mobile number, current identity and address fields, `is_verified`, and `verified_at` for the signed-in user. |
-| `POST /verification/identity/` | New (`verification` app) | Use `IsAuthenticated`. Require `national_code`, `postal_code`, and `birth_date`. Run the verification checks against the current account mobile, save the birth date with the other verified details, and return the updated profile after successful completion. Distinguish a mismatch from a temporary provider failure. Failed checks leave the saved profile and verification flags unchanged. |
+| `POST /verification/identity/` | New (`verification` app) | Use `IsAuthenticated`. Require `national_code`, `postal_code`, and `birth_date`. Run the verification checks against the current account mobile. Reuse each successful check for up to 24 hours for the same account and check inputs. Save the verified details together, clear the stored progress, and return the updated profile after successful completion. Distinguish a mismatch from a temporary provider failure. Failed checks leave the saved profile and verification flags unchanged. |
 | `PUT /auth/me/phone/` | New | Use `IsAuthenticated`. Accept `phone_number` and `code` for the signed-in account's change challenge. For a verified account, run Shahkar again for the new mobile and existing national code. Save the new number only after the required checks pass and the number is still available. Keep the existing mobile on failure. |
 | `POST /finance/plans/{kind}/` | Existing | Require `is_verified=true`. Create the plan in `pending` and send the registration SMS after the write commits. Keep financial ranking in the existing bank-backed plan flow. |
 | `PUT /finance/plans/{kind}/{id}/` | New | Require the verified owner and allow changes only while the plan is `pending`. Accept the editable fields for that plan type. The authenticated user cannot set the owner, status, approved credit amount, or other admin fields. |
