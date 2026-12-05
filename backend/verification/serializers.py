@@ -6,6 +6,8 @@ from auth_user.validators import normalize_digits, normalize_postal_code, valida
 
 class CreditOTPSerializer(serializers.Serializer):
     otp = serializers.CharField(max_length=20, help_text='The code Finnotech texted the user.')
+    output = serializers.ChoiceField(['json', 'pdf'], default='json',
+                                     help_text='json: saved in credit_report. pdf: saved as the file credit_report_pdf.')
 
 
 class CheckErrorSerializer(serializers.Serializer):

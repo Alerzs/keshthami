@@ -1,3 +1,4 @@
+import tempfile
 from datetime import date, timedelta
 from unittest.mock import patch
 
@@ -72,6 +73,16 @@ class FinnotechTests(TestCase):
         self.assertEqual(calls[4].kwargs['body'], {'nationalCode': '0012345679', 'mobileNumber': '09120000001'})
         self.assertIn('/assessmentInquiry?assessmentId=a1', calls[6].args[0])
         self.assertEqual(calls[6].kwargs['headers']['Authorization'], 'Bearer user-token')  # the user's own token
+
+    def test_credit_report_as_pdf(self):
+        done_pdf = {'status': 'DONE', 'outputType': 'pdf', 'fileName': 'report.pdf', 'contentBase64': 'JVBERi0='}
+        with patch.object(finnotech, '_call', side_effect=[(200, {'assessmentId': 'p1'}), (200, done_pdf)]) as call:
+            self.assertEqual(finnotech.credit_report_start('user-token', '0012345679', '09120000001', output='pdf'), 'p1')
+            self.assertEqual(finnotech.credit_report('user-token', 'p1'), {'contentBase64': 'JVBERi0='})
+        self.assertIn('/credit/v2/clients/keshthami/assessmentSubmit/pdf', call.call_args_list[0].args[0])
+        no_file = {'status': 'DONE', 'outputType': 'pdf'}
+        with patch.object(finnotech, '_call', return_value=(200, no_file)), self.assertRaises(finnotech.FinnotechError):
+            finnotech.credit_report('user-token', 'p1')  # a 503 for the user, not a server error
 
     def test_wrong_data_is_none_not_an_error(self):
         with patch.object(finnotech, '_call', side_effect=[TOKEN, (404, {}), TOKEN, (400, {})]):
@@ -237,8 +248,8 @@ class CreditReportAPITests(TestCase):
     def consent(self):
         return self.call('post', self.url + 'consent/', credit_consent_start={'return_value': 't1'})
 
-    def ask(self, otp='123', token=('user-token', 864000), assessment_id='a1'):
-        return self.call('post', body={'otp': otp}, credit_consent_token={'return_value': token},
+    def ask(self, otp='123', token=('user-token', 864000), assessment_id='a1', **body):
+        return self.call('post', body={'otp': otp, **body}, credit_consent_token={'return_value': token},
                          credit_report_start={'return_value': assessment_id})
 
     def test_full_flow(self):
@@ -247,7 +258,7 @@ class CreditReportAPITests(TestCase):
         self.fakes['credit_consent_start'].assert_called_once_with('09120000001')
         r = self.ask()
         self.fakes['credit_consent_token'].assert_called_once_with('09120000001', '0012345679', '123', 't1')
-        self.fakes['credit_report_start'].assert_called_once_with('user-token', '0012345679', '09120000001')
+        self.fakes['credit_report_start'].assert_called_once_with('user-token', '0012345679', '09120000001', 'json')
         self.assertEqual((r.status_code, self.plan.credit_assessment_id, r.data['credit_report']), (202, 'a1', None))
         self.assertEqual(self.call('get', credit_report={'return_value': None}).status_code, 202)  # being prepared
         self.fakes['credit_report'].assert_called_once_with('user-token', 'a1')
@@ -256,6 +267,24 @@ class CreditReportAPITests(TestCase):
         r = self.call('get', credit_report={})
         self.assertEqual(r.status_code, 200)  # saved: no new call
         self.fakes['credit_report'].assert_not_called()
+
+    @override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+    def test_pdf_report_is_saved_as_a_private_file(self):
+        self.consent()
+        self.ask(output='pdf')
+        self.fakes['credit_report_start'].assert_called_once_with('user-token', '0012345679', '09120000001', 'pdf')
+        def admin_approves_meanwhile(*args):
+            BankRankCredit.objects.filter(pk=self.plan.pk).update(status='approved', credit_amount=1)
+            return {'contentBase64': 'JVBERi0xLjcK'}  # base64 of the first bytes of a PDF
+        r = self.call('get', credit_report={'side_effect': admin_approves_meanwhile})
+        self.assertEqual((r.status_code, r.data['credit_report']), (200, None))
+        self.assertTrue(r.data['credit_report_pdf'])
+        self.assertEqual(self.plan.credit_report_pdf.read(), b'%PDF-1.7\n')
+        self.assertEqual(self.plan.status, 'approved')  # saving the file kept the admin's change
+        url = r.data['credit_report_pdf'].split('testserver')[-1]
+        self.assertEqual(self.client.get(url).status_code, 200)  # the owner can download it
+        self.client.force_authenticate(User.objects.create(username='09120000002'))
+        self.assertEqual(self.client.get(url).status_code, 404)  # others cannot
 
     def test_code_without_consent_or_wrong(self):
         r = self.ask()
@@ -266,8 +295,28 @@ class CreditReportAPITests(TestCase):
         self.assertEqual((r.status_code, r.data['code']), (400, 'wrong_code'))
         self.fakes['credit_report_start'].assert_not_called()
         self.assertEqual(self.ask().status_code, 202)  # the right code still works
-        r = self.ask()
-        self.assertEqual((r.status_code, r.data['code']), (400, 'consent_required'))  # the code works once
+
+    def test_only_once_per_plan(self):
+        self.consent()
+        self.assertEqual(self.ask().status_code, 202)
+        for r in (self.consent(), self.ask()):
+            self.assertEqual((r.status_code, r.data['code']), (400, 'already_requested'))
+        self.fakes['credit_consent_token'].assert_not_called()  # no SMS, no paid call
+        other = BankRankCredit.objects.create(user=self.user, bank_rank='B')
+        r = self.call('post', f'/verification/credit-report/{other.id}/consent/', credit_consent_start={'return_value': 't2'})
+        self.assertEqual(r.status_code, 202)  # another bank plan gets its own report
+
+    def test_ask_again_after_the_permission_expired(self):
+        self.consent()
+        self.ask()
+        cache.clear()  # the user's token expired before the report came
+        r = self.call('get', credit_report={})
+        self.assertEqual((r.status_code, r.data['code']), (400, 'consent_required'))
+        self.assertEqual(self.consent().status_code, 202)  # so they can ask again
+        r = self.ask(assessment_id='a2')
+        self.assertEqual((r.status_code, self.plan.credit_assessment_id), (202, 'a2'))
+        self.assertEqual(self.call('get', credit_report={'return_value': self.report}).status_code, 200)
+        self.assertEqual(self.consent().data['code'], 'already_requested')  # saved: never again
 
     def test_mobile_mismatch(self):
         self.consent()

@@ -33,7 +33,8 @@ PLANS = {
 FIELD_STEPS = {'pending': ['inspected', 'rejected'], 'inspected': ['approved', 'rejected']}
 STEPS = {'investment': {'pending': ['approved', 'rejected']}, 'bank': {'pending': ['approved', 'rejected']},
          'cooperative': FIELD_STEPS, 'product': FIELD_STEPS}
-BANK_EXTRA = {'documents': DocumentSerializer(many=True, read_only=True), 'credit_report': serializers.JSONField(read_only=True)}
+BANK_EXTRA = {'documents': DocumentSerializer(many=True, read_only=True), 'credit_report': serializers.JSONField(read_only=True),
+              'credit_report_pdf': serializers.FileField(read_only=True)}
 
 
 @lru_cache  # build each serializer class once, not on every request
@@ -45,12 +46,19 @@ def get_plan(kind, admin=False):
     return model, plan_serializer(model, user_fields, admin_fields, admin, extra)
 
 
+def admin_plans(model):
+    """Plans the admin can see: a bank plan only once its credit report (JSON or PDF) is saved."""
+    if model is BankRankCredit:
+        return model.objects.exclude(credit_report__isnull=True, credit_report_pdf='')
+    return model.objects.all()
+
+
 def plans_of(request, queryset_filter, admin=False):
     """All plans grouped by type, e.g. {"investment": [...], "bank": [...]}."""
     data = {}
     for kind in PLANS:
         model, serializer = get_plan(kind, admin)
-        plans = model.objects.filter(**queryset_filter).order_by('-id')
+        plans = (admin_plans(model) if admin else model.objects).filter(**queryset_filter).order_by('-id')
         if kind == 'bank':
             plans = plans.prefetch_related('documents')
         data[kind] = serializer(plans, many=True, context={'request': request}).data
@@ -194,6 +202,7 @@ PRIVATE_FILES = [
     (InvestmentCredit, 'national_id_card_image', 'user'),
     (BankRankCredit, 'birth_certificate_image', 'user'),
     (BankRankCredit, 'national_id_card_image', 'user'),
+    (BankRankCredit, 'credit_report_pdf', 'user'),
     (Document, 'file', 'bank_rank_credit__user'),
 ]
 
@@ -240,6 +249,7 @@ class AdminPlansView(APIView):
 
     @extend_schema(
         summary='List all credit plans, optionally filtered by user id.',
+        description='A bank plan shows up only after its credit report is ready.',
         responses={200: plans_by_kind('AdminPlans', admin=True)},
     )
     def get(self, request):
@@ -257,7 +267,7 @@ class AdminPlanUpdateView(APIView):
     def patch(self, request, kind, pk):
         model, serializer_class = get_plan(kind, admin=True)
         with transaction.atomic():  # same lock as the farmer's edit
-            plan = get_object_or_404(model.objects.select_for_update(), pk=pk)
+            plan = get_object_or_404(admin_plans(model).select_for_update(), pk=pk)  # 404: not ready for the admin
             serializer = serializer_class(plan, data=request.data, partial=True, context={'request': request})
             serializer.is_valid(raise_exception=True)
             data = serializer.validated_data

@@ -102,6 +102,7 @@ class BankRankCredit(models.Model):
     # Finnotech credit report (score, risk), from /verification/credit-report/<plan id>/
     credit_assessment_id = models.CharField(_('credit assessment ID'), max_length=64, blank=True)
     credit_report = models.JSONField(_('credit report'), null=True, blank=True)
+    credit_report_pdf = models.FileField(_('credit report PDF'), upload_to='finance/bank_rank_credits/credit_reports/%Y/%m/', blank=True)
 
     class Meta:
         verbose_name = _('bank rank credit')

@@ -20,14 +20,16 @@ from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
 
-# Each service has its own scope, and each scope gets its own token (Finnotech docs).
+# Each service has its own scope, and each scope gets its own token based on Finnotech docs.
 SHAHKAR_SCOPE = 'facility:shahkar:get'
 IDENTITY_SCOPE = 'kyc:identification-inquiry:get'
 POSTAL_SCOPE = 'ecity:cc-postal-code-inquiry:get'
 # Credit report: needs the user's own permission (a code Finnotech texts them).
 CREDIT_SUBMIT_SCOPE = 'credit:assessment-submit-json:post'
+CREDIT_SUBMIT_PDF_SCOPE = 'credit:assessment-submit-pdf:post'  # the same report as a PDF file
 CREDIT_RESULT_SCOPE = 'credit:assessment-inquiry:get'
-CREDIT_SCOPES = f'{CREDIT_SUBMIT_SCOPE},{CREDIT_RESULT_SCOPE}'  # both in one SMS; confirm with Finnotech
+# All in one SMS, so the user can choose JSON or PDF; confirm with Finnotech that both are enabled.
+CREDIT_SCOPES = f'{CREDIT_SUBMIT_SCOPE},{CREDIT_SUBMIT_PDF_SCOPE},{CREDIT_RESULT_SCOPE}'
 
 
 class FinnotechError(Exception):
@@ -165,23 +167,29 @@ def credit_consent_token(mobile, national_code, otp, track_id):
     return result['value'], int(result.get('lifeTime', 0)) // 1000  # milliseconds -> seconds
 
 
-def credit_report_start(token, national_code, mobile):
-    """Step 1: ask for the credit report (prepared in the background).
+def credit_report_start(token, national_code, mobile, output='json'):
+    """Step 1: ask for the credit report (prepared in the background), as 'json' or 'pdf'.
 
     Returns its assessmentId, or None if the mobile is not registered to the national code.
     """
-    data = _send(CREDIT_SUBMIT_SCOPE, 'credit/v2/clients/{client_id}/assessmentSubmit/json', method='POST',
+    scope = {'json': CREDIT_SUBMIT_SCOPE, 'pdf': CREDIT_SUBMIT_PDF_SCOPE}[output]
+    data = _send(scope, f'credit/v2/clients/{{client_id}}/assessmentSubmit/{output}', method='POST',
                  body={'nationalCode': national_code, 'mobileNumber': mobile}, token=token)
     return (data or {}).get('assessmentId')
 
 
 def credit_report(token, assessment_id):
-    """Step 2: the report (`creditScore`, facility totals, ...), or None while it is still being prepared."""
+    """Step 2: the report, or None while it is still being prepared.
+
+    JSON report: `creditScore`, facility totals, ... PDF report: {'contentBase64': ...}.
+    """
     data = _send(CREDIT_RESULT_SCOPE, 'credit/v2/clients/{client_id}/assessmentInquiry', token=token,
-                 assessmentId=assessment_id)
-    if data and data.get('status') == 'DONE':
-        return data.get('data') or {}
-    if data and data.get('status') == 'IN_PROGRESS':
+                 assessmentId=assessment_id) or {}
+    if data.get('status') == 'IN_PROGRESS':
         return None
+    if data.get('status') == 'DONE' and data.get('outputType') != 'pdf':
+        return data.get('data') or {}
+    if data.get('status') == 'DONE' and data.get('contentBase64'):
+        return {'contentBase64': data['contentBase64']}
     logger.warning('Finnotech credit report %s answered: %s', assessment_id, data)
     raise FinnotechError('The credit report failed.')  # unknown id or FAILED

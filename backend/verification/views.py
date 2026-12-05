@@ -1,4 +1,7 @@
+import base64
+
 from django.core.cache import cache
+from django.core.files.base import ContentFile
 from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -117,7 +120,19 @@ def ask_finnotech(func, *args):
 
 # Kept in the (database) cache, per user: they expire by themselves.
 CONSENT_KEY = 'credit-consent:{}'  # trackId of the consent SMS, 3 minutes
-TOKEN_KEY = 'credit-token:{}'  # the user's own Finnotech token for the credit report
+TOKEN_KEY = 'credit-token:{}'  # the user's own Finnotech token, as long as Finnotech says it lasts
+
+
+def report_not_asked(plan):
+    """Each bank plan gets one credit report.
+
+    Asking again is allowed only when the last request can't be read anymore (the token expired before the report).
+    """
+    saved = plan.credit_report is not None or plan.credit_report_pdf
+    waiting = plan.credit_assessment_id and cache.get(TOKEN_KEY.format(plan.user_id))
+    if saved or waiting:
+        raise CheckFailed('credit_report', 'already_requested', 'The credit report of this plan was already requested.')
+    return plan
 
 
 class CreditConsentView(APIView):
@@ -134,12 +149,13 @@ class CreditConsentView(APIView):
         request=None,
         responses={
             202: inline_serializer('CreditConsent', {'detail': serializers.CharField()}),
+            400: OpenApiResponse(response=CheckErrorSerializer, description='already_requested, or the plan is not pending.'),
             503: OpenApiResponse(response=CheckErrorSerializer, description='provider_unavailable at stage credit_report.'),
         },
     )
     def post(self, request, plan_id):
         with transaction.atomic():  # 404 / 400 before the SMS
-            my_pending_plan(BankRankCredit, plan_id, request.user)
+            report_not_asked(my_pending_plan(BankRankCredit, plan_id, request.user))
         track_id = ask_finnotech(finnotech.credit_consent_start, request.user.username)
         cache.set(CONSENT_KEY.format(request.user.pk), track_id, 180)
         return Response({'detail': 'The code was sent by SMS. It is valid for 3 minutes.'}, status=202)
@@ -148,9 +164,10 @@ class CreditConsentView(APIView):
 class CreditReportView(APIView):
     """Credit report (financial rank) of the user, saved on their bank plan.
 
+    Only once per bank plan.
     1. POST .../consent/  Finnotech texts the user a code.
     2. POST with {"otp": code}  the code becomes the user's token, and the report is requested.
-    3. GET until it answers 200 (202 = still being prepared).
+    3. GET until it answers 200 (202 = still being prepared). A PDF report comes as credit_report_pdf.
     """
     permission_classes = [IsVerified]
 
@@ -163,7 +180,8 @@ class CreditReportView(APIView):
         responses={
             202: BankPlan,
             400: OpenApiResponse(response=CheckErrorSerializer, description=(
-                'consent_required, wrong_code, mobile_national_code_mismatch, or the plan is not pending.')),
+                'already_requested, consent_required, wrong_code, mobile_national_code_mismatch, '
+                'or the plan is not pending.')),
             503: OpenApiResponse(response=CheckErrorSerializer, description='provider_unavailable at stage credit_report.'),
         },
     )
@@ -172,7 +190,7 @@ class CreditReportView(APIView):
         serializer.is_valid(raise_exception=True)
         user = request.user
         with transaction.atomic():  # 404 / 400 before the paid call
-            my_pending_plan(BankRankCredit, plan_id, user)
+            report_not_asked(my_pending_plan(BankRankCredit, plan_id, user))
         track_id = cache.get(CONSENT_KEY.format(user.pk))
         if not track_id:
             raise CheckFailed('credit_report', 'consent_required', 'Ask for the SMS code first; it lasts 3 minutes.')
@@ -182,15 +200,16 @@ class CreditReportView(APIView):
             raise CheckFailed('credit_report', 'wrong_code', 'The code is wrong or expired.')
         value, lifetime = token
         cache.delete(CONSENT_KEY.format(user.pk))  # the code works once
-        cache.set(TOKEN_KEY.format(user.pk), value, max(lifetime - 60, 60))
-        assessment_id = ask_finnotech(finnotech.credit_report_start, value, user.national_code, user.username)
+        assessment_id = ask_finnotech(finnotech.credit_report_start, value, user.national_code, user.username,
+                                      serializer.validated_data['output'])
         if not assessment_id:
             raise CheckFailed('credit_report', 'mobile_national_code_mismatch',
                               'This mobile number is not registered to this national code.')
         with transaction.atomic():
-            plan = my_pending_plan(BankRankCredit, plan_id, user)  # still pending after the call
-            plan.credit_assessment_id, plan.credit_report = assessment_id, None
-            plan.save(update_fields=['credit_assessment_id', 'credit_report'])
+            plan = report_not_asked(my_pending_plan(BankRankCredit, plan_id, user))  # still pending, still once
+            plan.credit_assessment_id = assessment_id
+            plan.save(update_fields=['credit_assessment_id'])
+        cache.set(TOKEN_KEY.format(user.pk), value, max(lifetime - 60, 60))
         return Response(plan_data(request, plan), status=202)
 
     @extend_schema(
@@ -204,7 +223,7 @@ class CreditReportView(APIView):
     )
     def get(self, request, plan_id):
         plan = get_object_or_404(BankRankCredit, pk=plan_id, user=request.user)
-        if plan.credit_report is None:
+        if plan.credit_report is None and not plan.credit_report_pdf:  # not saved yet
             if not plan.credit_assessment_id:
                 raise CheckFailed('credit_report', 'not_requested', 'Ask for the credit report first (POST).')
             token = cache.get(TOKEN_KEY.format(request.user.pk))
@@ -213,8 +232,11 @@ class CreditReportView(APIView):
             report = ask_finnotech(finnotech.credit_report, token, plan.credit_assessment_id)
             if report is None:
                 return Response(plan_data(request, plan), status=202)
-            # save it unless a newer request replaced this assessment meanwhile
-            BankRankCredit.objects.filter(pk=plan.pk, credit_assessment_id=plan.credit_assessment_id).update(
-                credit_report=report)
-            plan.credit_report = report
+            if 'contentBase64' in report:  # PDF report: saved as a private file
+                pdf = ContentFile(base64.b64decode(report['contentBase64']))
+                plan.credit_report_pdf.save(f'credit-report-{plan.pk}.pdf', pdf, save=False)
+                plan.save(update_fields=['credit_report_pdf'])  # only this field, not the admin's status
+            else:
+                plan.credit_report = report
+                plan.save(update_fields=['credit_report'])
         return Response(plan_data(request, plan))

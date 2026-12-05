@@ -85,8 +85,18 @@ class FinanceAPITests(TestCase):
         self.login(self.farmer)
         self.assertEqual(self.client.patch(url, {'duration_months': 1}, format='json').status_code, 400)  # approved
 
-    def test_bank_and_investment_can_be_rejected_with_missing_documents(self):
+    def test_admin_sees_a_bank_plan_only_after_its_credit_report(self):
         plan = BankRankCredit.objects.create(user=self.farmer, bank_rank='A')
+        self.login(self.admin)
+        url = f'/finance/admin/plans/bank/{plan.id}/'
+        self.assertEqual(self.client.get('/finance/admin/plans/').data['bank'], [])  # report not ready yet
+        self.assertEqual(self.client.patch(url, {'status': 'rejected'}, format='json').status_code, 404)
+        BankRankCredit.objects.filter(pk=plan.pk).update(credit_report_pdf='finance/report.pdf')  # PDF also counts
+        self.assertEqual(len(self.client.get('/finance/admin/plans/').data['bank']), 1)
+        self.assertEqual(self.client.patch(url, {'status': 'rejected'}, format='json').status_code, 200)
+
+    def test_bank_and_investment_can_be_rejected_with_missing_documents(self):
+        plan = BankRankCredit.objects.create(user=self.farmer, bank_rank='A', credit_report={'creditScore': {}})
         self.login(self.admin)
         url = f'/finance/admin/plans/bank/{plan.id}/'
         body = {'status': 'rejected', 'missing_documents': ['national ID card', 'cheque']}
