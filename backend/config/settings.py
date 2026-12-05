@@ -26,6 +26,8 @@ ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['localhost', '127.0.0.1'])
 INSTALLED_APPS = [
     'auth_user',
     'finance',
+    'shop',
+    'verification',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -34,6 +36,8 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'corsheaders',
     'rest_framework',
+    'drf_spectacular',
+    'drf_spectacular_sidecar',
 ]
 
 MIDDLEWARE = [
@@ -67,6 +71,17 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'config.wsgi.application'
 
+# Shared by all gunicorn workers: throttle counts and Finnotech tokens.
+# The table is made by `createcachetable` (entrypoint.sh).
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+        'LOCATION': 'cache_table',
+        # Default is 300: past it, Django deletes a third of the rows, throttle counters included.
+        'OPTIONS': {'MAX_ENTRIES': 1000},
+    },
+}
+
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.postgresql',
@@ -75,6 +90,8 @@ DATABASES = {
         'PASSWORD': env('POSTGRES_PASSWORD', default='1023'),
         'HOST': env('POSTGRES_HOST', default='localhost'),
         'PORT': env('POSTGRES_PORT', default='5432'),
+        'CONN_MAX_AGE': env.int('CONN_MAX_AGE', default=60), 
+        'CONN_HEALTH_CHECKS': True,
         'OPTIONS': {
             'connect_timeout': 5,
         },
@@ -115,6 +132,7 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 AUTH_USER_MODEL = 'auth_user.User'
 
 REST_FRAMEWORK = {
+    'DEFAULT_SCHEMA_CLASS': 'config.schema.APISchema',
     'DEFAULT_RENDERER_CLASSES': [
         'rest_framework.renderers.JSONRenderer',
         'rest_framework.renderers.BrowsableAPIRenderer',
@@ -127,13 +145,36 @@ REST_FRAMEWORK = {
     ],
 }
 
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'Keshthami API',
+    'SERVE_INCLUDE_SCHEMA': False,
+    'SWAGGER_UI_DIST': 'SIDECAR',
+    'SWAGGER_UI_FAVICON_HREF': 'SIDECAR',
+    'COMPONENT_SPLIT_REQUEST': True,  # file fields get an upload button in Swagger
+    'ENUM_NAME_OVERRIDES': {  # finance has three different "status" choice sets
+        'CreditStatusEnum': 'finance.models.CreditStatus',
+        'PaymentStatusEnum': 'finance.models.PaymentStatus',
+        'InstallmentStatusEnum': 'finance.models.InstallmentStatus',
+    },
+}
+
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=30),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=5),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=1),
 }
 
 SMS_IR_API_KEY = env('SMS_IR_API_KEY')
 SMS_IR_TEMPLATE_ID = env.int('SMS_IR_TEMPLATE_ID')
+# Finance plan SMS. 0 (not set) = no SMS.
+SMS_IR_PLAN_REGISTERED_TEMPLATE_ID = env.int('SMS_IR_PLAN_REGISTERED_TEMPLATE_ID', default=0)
+SMS_IR_PLAN_APPROVED_TEMPLATE_ID = env.int('SMS_IR_PLAN_APPROVED_TEMPLATE_ID', default=0)
+SMS_IR_PLAN_REJECTED_TEMPLATE_ID = env.int('SMS_IR_PLAN_REJECTED_TEMPLATE_ID', default=0)
+
+# Finnotech (verification app). Empty until the account is issued.
+FINNOTECH_BASE_URL = env('FINNOTECH_BASE_URL', default='https://api.finnotech.ir')
+FINNOTECH_CLIENT_ID = env('FINNOTECH_CLIENT_ID', default='')
+FINNOTECH_CLIENT_SECRET = env('FINNOTECH_CLIENT_SECRET', default='')
+FINNOTECH_NID = env('FINNOTECH_NID', default='')
 OTP_LENGTH = 5
 OTP_TTL_SECONDS = 120
 OTP_RESEND_SECONDS = 60

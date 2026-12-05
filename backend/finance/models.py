@@ -6,7 +6,8 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models, transaction
-from django.db.models import Sum
+from django.db.models import OuterRef, Subquery, Sum
+from django.db.models.functions import Coalesce
 from django.utils.translation import gettext_lazy as _
 
 
@@ -20,7 +21,9 @@ def _add_months(start, months):
 
 class CreditStatus(models.TextChoices):
     PENDING = 'pending', _('Initial registration')
+    INSPECTED = 'inspected', _('Inspected by agronomist')
     APPROVED = 'approved', _('Approved')
+    REJECTED = 'rejected', _('Rejected')
 
 
 class InvestmentCredit(models.Model):
@@ -33,8 +36,6 @@ class InvestmentCredit(models.Model):
     duration_months = models.PositiveSmallIntegerField(_('duration (months)'))
     investment_start_date = models.DateField(_('investment start date'), null=True, blank=True)
     monthly_profit_percent = models.DecimalField(_('monthly profit percent'), max_digits=5, decimal_places=2)
-    birth_certificate_image = models.FileField(_('birth certificate image'), upload_to='finance/investment_credits/birth_certificates/%Y/%m/', blank=True)
-    national_id_card_image = models.FileField(_('national ID card image'), upload_to='finance/investment_credits/national_id_cards/%Y/%m/', blank=True)
 
     class Meta:
         verbose_name = _('investment-backed credit')
@@ -45,7 +46,7 @@ class InvestmentCredit(models.Model):
 
 
 class CooperativeCultivationCredit(models.Model):
-    """A percentage of the harvest, set by the plant doctor."""
+    """A percentage of the harvest"""
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,related_name='cooperative_cultivation_credits',verbose_name=_('user'))
     status = models.CharField(_('status'),max_length=16,choices=CreditStatus.choices,default=CreditStatus.PENDING)
@@ -65,7 +66,6 @@ class CooperativeCultivationCredit(models.Model):
 
 
 class ProductCredit(models.Model):
-    """A fixed quantity of crop, set by the plant doctor."""
 
     class Unit(models.TextChoices):
         KILOGRAM = 'kg', _('Kilogram')
@@ -90,7 +90,6 @@ class ProductCredit(models.Model):
 
 
 class BankRankCredit(models.Model):
-    """Credit from the user's bank rank."""
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,related_name='bank_rank_credits',verbose_name=_('user'))
     status = models.CharField(_('status'),max_length=16,choices=CreditStatus.choices,default=CreditStatus.PENDING)
@@ -98,6 +97,10 @@ class BankRankCredit(models.Model):
     bank_rank = models.CharField(_('bank rank'), max_length=32)
     birth_certificate_image = models.FileField(_('birth certificate image'), upload_to='finance/bank_rank_credits/birth_certificates/%Y/%m/', blank=True)
     national_id_card_image = models.FileField(_('national ID card image'), upload_to='finance/bank_rank_credits/national_id_cards/%Y/%m/', blank=True)
+    # Finnotech credit report (score, risk), from /verification/credit-report/<plan id>/
+    credit_assessment_id = models.CharField(_('credit assessment ID'), max_length=64, blank=True)
+    credit_report = models.JSONField(_('credit report'), null=True, blank=True)
+    credit_report_pdf = models.FileField(_('credit report PDF'), upload_to='finance/bank_rank_credits/credit_reports/%Y/%m/', blank=True)
 
     class Meta:
         verbose_name = _('bank rank credit')
@@ -129,22 +132,25 @@ class Document(models.Model):
         return self.get_document_type_display()
 
 
+def _sum_for_user(queryset, field):
+    """Subquery: sum of `field` in `queryset` for the outer user (0 if nothing)."""
+    total = queryset.filter(user=OuterRef('pk')).values('user').annotate(total=Sum(field)).values('total')
+    return Coalesce(Subquery(total), Decimal('0'), output_field=models.DecimalField(max_digits=16, decimal_places=0))
+
+
+def _approved(model):
+    return _sum_for_user(model.objects.filter(status=CreditStatus.APPROVED), 'credit_amount')
+
+
 def available_credit(user, exclude_payment=None):
-    """Approved credit left for a user after existing payments."""
-
-    granted = Decimal('0')
-    for model in (InvestmentCredit, CooperativeCultivationCredit, ProductCredit, BankRankCredit):
-        granted += (
-            model.objects.filter(user=user, status=CreditStatus.APPROVED)
-            .aggregate(total=Sum('credit_amount'))['total']
-            or Decimal('0')
-        )
-
-    payments = Payment.objects.filter(user=user)
+    """Approved credit left for a user after existing payments, in one query."""
+    payments = Payment.objects.all()
     if getattr(exclude_payment, 'pk', None):
         payments = payments.exclude(pk=exclude_payment.pk)
-    consumed = payments.aggregate(total=Sum('total_credit_amount'))['total'] or Decimal('0')
-    return granted - consumed
+    granted = (_approved(InvestmentCredit) + _approved(CooperativeCultivationCredit)
+               + _approved(ProductCredit) + _approved(BankRankCredit))
+    spent = _sum_for_user(payments, 'total_credit_amount')
+    return get_user_model().objects.filter(pk=user.pk).annotate(left=granted - spent).values_list('left', flat=True).get()
 
 
 class PaymentStatus(models.TextChoices):
@@ -198,9 +204,6 @@ class Payment(models.Model):
                 self.create_installments()
 
     def create_installments(self):
-        if self.installments.exists():
-            return
-
         count = self.installment_count
         base_amount = self.total_credit_amount // count
         remainder = self.total_credit_amount - base_amount * count
